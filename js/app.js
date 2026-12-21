@@ -1,0 +1,851 @@
+(function () {
+  const ROW_H = 34;
+  const LEVEL_COLORS = ["#ff4d6d", "#ff4d6d", "#e85d4c", "#e85d4c", "#e0a100", "#5aa7d6", "#8aa0b2", "#6d7b88"];
+
+  const els = {
+    fileInput: document.getElementById("file-input"),
+    fileList: document.getElementById("file-list"),
+    fileEmpty: document.getElementById("file-empty"),
+    severity: document.getElementById("severity-filters"),
+    channels: document.getElementById("channel-filters"),
+    channelSearch: document.getElementById("channel-search"),
+    statusSection: document.getElementById("status-section"),
+    status: document.getElementById("status-filters"),
+    search: document.getElementById("search"),
+    groupExact: document.getElementById("group-exact"),
+    groupSimilar: document.getElementById("group-similar"),
+    sortDesc: document.getElementById("sort-desc"),
+    stats: document.getElementById("stats"),
+    viewport: document.getElementById("viewport"),
+    spacer: document.getElementById("spacer"),
+    rows: document.getElementById("rows"),
+    empty: document.getElementById("empty"),
+    detail: document.getElementById("detail"),
+    detailTitle: document.getElementById("detail-title"),
+    detailFields: document.getElementById("detail-fields"),
+    detailMessage: document.getElementById("detail-message"),
+    detailContext: document.getElementById("detail-context"),
+    detailOcc: document.getElementById("detail-occ"),
+    timeline: document.getElementById("timeline"),
+    rangeLabel: document.getElementById("range-label"),
+    clearRange: document.getElementById("btn-clear-range"),
+    exportBtn: document.getElementById("btn-export"),
+    overlay: document.getElementById("drop-overlay"),
+    toast: document.getElementById("toast"),
+    pasteDialog: document.getElementById("paste-dialog"),
+    pasteText: document.getElementById("paste-text")
+  };
+
+  const state = {
+    files: [],
+    entries: [],
+    byId: new Map(),
+    fileOff: new Set(),
+    levelsOff: new Set(),
+    channelsOff: new Set(),
+    statusOff: new Set(),
+    query: "",
+    range: null,
+    view: [],
+    groups: null,
+    selected: null,
+    nextFile: 1,
+    dragDepth: 0,
+    parsing: false
+  };
+
+  const SAMPLE = [
+    "Dec 21 12:01:04 web-1042 drupal: https://www.ejemplo.com|1797854464|php|203.0.113.10|https://www.ejemplo.com/node/12|https://www.ejemplo.com/|1||Error: Call to undefined function imagewebp() in /var/www/html/modules/image/image.module on line 88",
+    "Dec 21 12:01:05 web-1042 drupal: https://www.ejemplo.com|1797854465|php|203.0.113.10|https://www.ejemplo.com/node/12|https://www.ejemplo.com/|1||Error: Call to undefined function imagewebp() in /var/www/html/modules/image/image.module on line 88",
+    "Dec 21 12:02:11 web-1042 drupal: https://www.ejemplo.com|1797854531|page not found|198.51.100.22|https://www.ejemplo.com/wp-login.php||0||wp-login.php",
+    "Dec 21 12:03:40 web-1042 drupal: https://www.ejemplo.com|1797854620|cron|10.0.0.8|https://www.ejemplo.com/cron.php||0||Cron run completed.",
+    "Dec 21 12:04:02 web-1042 drupal: https://www.ejemplo.com|1797854642|user|198.51.100.40|https://www.ejemplo.com/user/login||0||Session opened for admin.",
+    "Dec 21 12:08:19 web-1042 drupal: https://www.ejemplo.com|1797854899|access denied|198.51.100.77|https://www.ejemplo.com/admin/config||0||admin/config",
+    "Dec 21 12:09:44 web-1042 drupal: https://www.ejemplo.com|1797854984|php|203.0.113.18|https://www.ejemplo.com/checkout|https://www.ejemplo.com/cart|44||Warning: Undefined array key \"sku\" in /var/www/html/modules/custom/cart/src/Cart.php on line 51",
+    "",
+    "203.0.113.10 - - [21/Dec/2026:12:01:04 +0000] \"GET /node/12 HTTP/1.1\" 500 612 \"https://www.ejemplo.com/\" \"Mozilla/5.0\"",
+    "198.51.100.22 - - [21/Dec/2026:12:02:11 +0000] \"GET /wp-login.php HTTP/1.1\" 404 128 \"-\" \"Mozilla/5.0\"",
+    "10.0.0.8 - - [21/Dec/2026:12:03:40 +0000] \"GET /cron.php HTTP/1.1\" 204 0 \"-\" \"Drupal\"",
+    "203.0.113.18 - - [21/Dec/2026:12:09:44 +0000] \"POST /checkout HTTP/1.1\" 200 4410 \"https://www.ejemplo.com/cart\" \"Mozilla/5.0\"",
+    "203.0.113.90 - - [21/Dec/2026:12:11:02 +0000] \"GET /sites/default/files/hero.jpg HTTP/1.1\" 200 88221 \"https://www.ejemplo.com/\" \"Mozilla/5.0\"",
+    "",
+    "[21-Dec-2026 12:01:04 UTC] PHP Fatal error:  Uncaught Error: Call to undefined function imagewebp() in /var/www/html/modules/image/image.module on line 88",
+    "Stack trace:",
+    "#0 /var/www/html/core/lib/Drupal/Core/Image/Image.php(12): imagewebp()",
+    "#1 {main}",
+    "  thrown in /var/www/html/modules/image/image.module on line 88",
+    "[21-Dec-2026 12:09:44 UTC] PHP Warning:  Undefined array key \"sku\" in /var/www/html/modules/custom/cart/src/Cart.php on line 51",
+    "[21-Dec-2026 12:15:01 UTC] PHP Deprecated:  Optional parameter $id declared before required parameter $type in /var/www/html/modules/custom/legacy/legacy.module on line 17"
+  ].join("\n");
+
+  function toast(msg) {
+    els.toast.hidden = false;
+    els.toast.textContent = msg;
+    clearTimeout(toast.tid);
+    toast.tid = setTimeout(function () { els.toast.hidden = true; }, 2800);
+  }
+
+  function esc(value) {
+    return String(value == null ? "" : value)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function fileName(id) {
+    const file = state.files.find(function (f) { return f.id === id; });
+    return file ? file.name : "";
+  }
+
+  function parseQuery(input) {
+    const tokens = [];
+    const re = /"([^"]+)"|(\S+)/g;
+    let m;
+    while ((m = re.exec(input))) tokens.push(m[1] || m[2]);
+    const fields = [];
+    const terms = [];
+    const blocked = [];
+    tokens.forEach(function (token) {
+      let neg = false;
+      if (token.charAt(0) === "-" && token.length > 1) {
+        neg = true;
+        token = token.slice(1);
+      }
+      const cut = token.indexOf(":");
+      if (cut > 0) {
+        const key = token.slice(0, cut).toLowerCase();
+        const value = token.slice(cut + 1).toLowerCase();
+        if (["channel", "canal", "level", "nivel", "status", "ip", "file", "archivo", "uid", "uri", "method"].indexOf(key) !== -1 && value) {
+          fields.push({ key: key, value: value, neg: neg });
+          return;
+        }
+      }
+      if (neg) blocked.push(token.toLowerCase());
+      else terms.push(token.toLowerCase());
+    });
+    return { fields: fields, terms: terms, blocked: blocked };
+  }
+
+  function levelMatches(entry, value) {
+    if (/^\d$/.test(value)) return String(entry.level) === value;
+    const name = LogParser.levelName(entry.level).toLowerCase();
+    if (value === "error" || value === "err") return entry.level <= 3;
+    if (value === "warn" || value === "warning") return entry.level === 4;
+    if (value === "notice") return entry.level === 5;
+    if (value === "info") return entry.level === 6;
+    if (value === "debug") return entry.level === 7;
+    return name.indexOf(value) !== -1;
+  }
+
+  function fieldValue(entry, key) {
+    if (key === "channel" || key === "canal") return entry.channel || "";
+    if (key === "status") return entry.status == null ? "" : String(entry.status);
+    if (key === "ip") return entry.ip || "";
+    if (key === "file" || key === "archivo") return fileName(entry.fileId);
+    if (key === "uid") return entry.uid || "";
+    if (key === "uri") return entry.uri || "";
+    if (key === "method") return entry.method || "";
+    return "";
+  }
+
+  function matchesQuery(entry, query) {
+    for (let i = 0; i < query.fields.length; i++) {
+      const field = query.fields[i];
+      let ok;
+      if (field.key === "level" || field.key === "nivel") ok = levelMatches(entry, field.value);
+      else ok = fieldValue(entry, field.key).toLowerCase().indexOf(field.value) !== -1;
+      if (field.neg ? ok : !ok) return false;
+    }
+    const hay = entry.search;
+    for (let i = 0; i < query.terms.length; i++) {
+      if (hay.indexOf(query.terms[i]) === -1) return false;
+    }
+    for (let i = 0; i < query.blocked.length; i++) {
+      if (hay.indexOf(query.blocked[i]) !== -1) return false;
+    }
+    return true;
+  }
+
+  function baseVisible(entry, query, ignore) {
+    if (state.fileOff.has(entry.fileId)) return false;
+    if (ignore !== "level" && state.levelsOff.has(entry.level)) return false;
+    if (ignore !== "channel" && state.channelsOff.has(entry.channel || "—")) return false;
+    if (ignore !== "status" && entry.status != null && state.statusOff.has(String(entry.status))) return false;
+    if (state.range) {
+      if (entry.ts == null || entry.ts < state.range[0] || entry.ts > state.range[1]) return false;
+    }
+    return matchesQuery(entry, query);
+  }
+
+  function rebuild() {
+    const query = parseQuery(state.query);
+    const matched = [];
+    for (let i = 0; i < state.entries.length; i++) {
+      if (baseVisible(state.entries[i], query)) matched.push(i);
+    }
+    matched.sort(function (a, b) {
+      const ta = state.entries[a].ts;
+      const tb = state.entries[b].ts;
+      if (ta == null && tb == null) return a - b;
+      if (ta == null) return 1;
+      if (tb == null) return -1;
+      return state.sortDesc ? tb - ta : ta - tb;
+    });
+
+    const groupMode = els.groupSimilar.checked ? "similar" : (els.groupExact.checked ? "exact" : "");
+    if (!groupMode) {
+      state.view = matched;
+      state.groups = null;
+    } else {
+      const map = new Map();
+      const groups = [];
+      matched.forEach(function (index) {
+        const entry = state.entries[index];
+        const key = groupMode === "similar"
+          ? LogParser.similarKey(entry)
+          : (entry.channel + "|" + entry.level + "|" + entry.message);
+        let group = map.get(key);
+        if (!group) {
+          group = { key: key, index: index, count: 0, first: entry.ts, last: entry.ts, members: [] };
+          map.set(key, group);
+          groups.push(group);
+        }
+        group.count++;
+        group.members.push(index);
+        if (entry.ts != null) {
+          if (group.first == null || entry.ts < group.first) group.first = entry.ts;
+          if (group.last == null || entry.ts > group.last) group.last = entry.ts;
+        }
+      });
+      state.groups = groups;
+      state.view = groups;
+    }
+    renderFacets(query);
+    renderStats(matched.length);
+    renderTimeline(matched);
+    renderList();
+    if (state.selected) showDetail(state.selected);
+    els.exportBtn.disabled = matched.length === 0;
+    els.empty.hidden = state.entries.length > 0 || state.parsing;
+  }
+
+  function renderStats(matched) {
+    if (!state.entries.length) {
+      els.stats.textContent = state.parsing ? "Analizando logs…" : "Carga un log de Drupal, Acquia u otro origen para empezar.";
+      return;
+    }
+    let errors = 0;
+    for (let i = 0; i < state.entries.length; i++) if (state.entries[i].level <= 3) errors++;
+    els.stats.textContent = matched.toLocaleString("es") + " visibles · " +
+      state.entries.length.toLocaleString("es") + " eventos · " +
+      errors.toLocaleString("es") + " errores · " +
+      state.files.length + (state.files.length === 1 ? " archivo" : " archivos");
+  }
+
+  function countMap(query, ignore, getter) {
+    const map = new Map();
+    for (let i = 0; i < state.entries.length; i++) {
+      const entry = state.entries[i];
+      if (!baseVisible(entry, query, ignore)) continue;
+      const key = getter(entry);
+      if (key == null || key === "") continue;
+      map.set(key, (map.get(key) || 0) + 1);
+    }
+    return map;
+  }
+
+  function renderFacets(query) {
+    const levels = countMap(query, "level", function (e) { return e.level; });
+    els.severity.innerHTML = "";
+    for (let level = 0; level <= 7; level++) {
+      const count = levels.get(level) || 0;
+      if (!count && !state.entries.some(function (e) { return e.level === level; })) continue;
+      const label = document.createElement("label");
+      label.innerHTML = '<input type="checkbox" ' + (state.levelsOff.has(level) ? "" : "checked") + ' data-level="' + level + '">' +
+        '<span><i class="sev-dot" style="background:' + LEVEL_COLORS[level] + '"></i> ' + LogParser.levelName(level) + "</span>" +
+        '<span class="count">' + count + "</span>";
+      els.severity.appendChild(label);
+    }
+
+    const channelCounts = countMap(query, "channel", function (e) { return e.channel || "—"; });
+    const needle = els.channelSearch.value.trim().toLowerCase();
+    const channels = Array.from(channelCounts.entries()).sort(function (a, b) { return b[1] - a[1]; });
+    els.channels.innerHTML = "";
+    channels.forEach(function (pair) {
+      if (needle && pair[0].toLowerCase().indexOf(needle) === -1) return;
+      const label = document.createElement("label");
+      label.innerHTML = '<input type="checkbox" ' + (state.channelsOff.has(pair[0]) ? "" : "checked") + ' data-channel="' + esc(pair[0]) + '">' +
+        "<span>" + esc(pair[0]) + '</span><span class="count">' + pair[1] + "</span>";
+      els.channels.appendChild(label);
+    });
+
+    const statusCounts = countMap(query, "status", function (e) { return e.status == null ? "" : String(e.status); });
+    els.statusSection.hidden = statusCounts.size === 0;
+    els.status.innerHTML = "";
+    Array.from(statusCounts.entries()).sort().forEach(function (pair) {
+      const label = document.createElement("label");
+      label.innerHTML = '<input type="checkbox" ' + (state.statusOff.has(pair[0]) ? "" : "checked") + ' data-status="' + pair[0] + '">' +
+        "<span>" + pair[0] + '</span><span class="count">' + pair[1] + "</span>";
+      els.status.appendChild(label);
+    });
+  }
+
+  function renderFiles() {
+    els.fileList.innerHTML = "";
+    els.fileEmpty.hidden = state.files.length > 0;
+    state.files.forEach(function (file) {
+      const li = document.createElement("li");
+      li.innerHTML = "<div><strong title=\"" + esc(file.name) + "\">" + esc(file.name) + "</strong><span>" +
+        esc(file.format) + " · " + file.count.toLocaleString("es") + " · " +
+        (state.fileOff.has(file.id) ? "oculto" : "visible") +
+        '</span></div><button type="button" data-remove="' + file.id + '" title="Quitar">×</button>';
+      li.querySelector("strong").addEventListener("click", function () {
+        if (state.fileOff.has(file.id)) state.fileOff.delete(file.id);
+        else state.fileOff.add(file.id);
+        renderFiles();
+        rebuild();
+      });
+      els.fileList.appendChild(li);
+    });
+  }
+
+  function highlight(text, query) {
+    const safe = esc(text);
+    if (!query.terms.length) return safe;
+    let out = safe;
+    query.terms.forEach(function (term) {
+      if (!term) return;
+      const re = new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "ig");
+      out = out.replace(re, function (hit) { return "<mark>" + hit + "</mark>"; });
+    });
+    return out;
+  }
+
+  function rowModel(item) {
+    if (state.groups) {
+      const entry = state.entries[item.index];
+      return { entry: entry, count: item.count, key: "g:" + item.key, group: item };
+    }
+    const entry = state.entries[item];
+    return { entry: entry, count: 1, key: entry.id, group: null };
+  }
+
+  function renderList() {
+    const total = state.view.length;
+    els.spacer.style.height = (total * ROW_H) + "px";
+    const scroll = els.viewport.scrollTop;
+    const height = els.viewport.clientHeight || 400;
+    let start = Math.max(0, Math.floor(scroll / ROW_H) - 6);
+    let end = Math.min(total, Math.ceil((scroll + height) / ROW_H) + 6);
+    const query = parseQuery(state.query);
+    const frag = document.createDocumentFragment();
+    for (let i = start; i < end; i++) {
+      const model = rowModel(state.view[i]);
+      const entry = model.entry;
+      const row = document.createElement("div");
+      row.className = "row" + (state.selected === model.key ? " active" : "");
+      row.dataset.key = model.key;
+      const msg = (model.count > 1 ? "[" + model.count + "] " : "") + (entry.message || "").split("\n")[0];
+      row.innerHTML =
+        '<span class="rail lv-' + entry.level + '"></span>' +
+        '<span class="time" title="' + esc(LogParser.formatTs(entry.ts)) + '">' + esc(LogParser.formatTsShort(entry.ts)) + "</span>" +
+        '<span class="level lv-' + entry.level + '">' + LogParser.levelName(entry.level) + "</span>" +
+        '<span class="channel">' + esc(entry.channel || "—") + "</span>" +
+        '<span class="msg">' + highlight(msg, query) + "</span>";
+      frag.appendChild(row);
+    }
+    els.rows.style.transform = "translateY(" + (start * ROW_H) + "px)";
+    els.rows.replaceChildren(frag);
+  }
+
+  function field(label, value) {
+    if (value == null || value === "") return "";
+    return "<div><dt>" + esc(label) + "</dt><dd>" + esc(value) + "</dd></div>";
+  }
+
+  function showDetail(key) {
+    state.selected = key;
+    let entry;
+    let group = null;
+    if (String(key).indexOf("g:") === 0 && state.groups) {
+      group = state.groups.find(function (g) { return "g:" + g.key === key; });
+      if (!group) { els.detail.hidden = true; return; }
+      entry = state.entries[group.index];
+    } else {
+      entry = state.byId.get(key);
+    }
+    if (!entry) { els.detail.hidden = true; return; }
+    els.detail.hidden = false;
+    els.detailTitle.textContent = group ? ("Grupo · " + group.count + " repeticiones") : ("Línea " + entry.line);
+    els.detailFields.innerHTML =
+      field("Hora", LogParser.formatTs(entry.ts)) +
+      field("Nivel", LogParser.levelName(entry.level)) +
+      field("Canal", entry.channel) +
+      field("Archivo", fileName(entry.fileId)) +
+      field("IP", entry.ip) +
+      field("Usuario", entry.uid) +
+      field("URL", entry.uri) +
+      field("Referer", entry.referer) +
+      field("Método", entry.method) +
+      field("Estado", entry.status) +
+      field("Bytes", entry.bytes) +
+      field("Host", entry.host) +
+      (group ? field("Primera", LogParser.formatTs(group.first)) + field("Última", LogParser.formatTs(group.last)) : "");
+    els.detailMessage.textContent = entry.message || entry.raw;
+
+    const siblings = state.entries.filter(function (e) { return e.fileId === entry.fileId; });
+    const pos = siblings.findIndex(function (e) { return e.id === entry.id; });
+    const from = Math.max(0, pos - 4);
+    const to = Math.min(siblings.length, pos + 5);
+    let html = "<h3>Contexto</h3>";
+    for (let i = from; i < to; i++) {
+      const item = siblings[i];
+      html += '<button type="button" data-jump="' + esc(item.id) + '" class="' + (item.id === entry.id ? "current" : "") + '">' +
+        esc(LogParser.formatTs(item.ts) + "  " + (item.message || "").split("\n")[0]) + "</button>";
+    }
+    els.detailContext.innerHTML = html;
+
+    if (group) {
+      let occ = "<h3>Ocurrencias</h3>";
+      group.members.slice(0, 80).forEach(function (index) {
+        const item = state.entries[index];
+        occ += '<button type="button" data-jump="' + esc(item.id) + '">' +
+          esc(LogParser.formatTs(item.ts) + "  " + fileName(item.fileId) + "  línea " + item.line) + "</button>";
+      });
+      if (group.count > 80) occ += "<p class=\"muted\">Mostrando 80 de " + group.count + ".</p>";
+      els.detailOcc.innerHTML = occ;
+    } else {
+      els.detailOcc.innerHTML = "";
+    }
+    renderList();
+  }
+
+  function timelineBounds(indices) {
+    let min = Infinity;
+    let max = -Infinity;
+    indices.forEach(function (index) {
+      const ts = state.entries[index].ts;
+      if (ts == null) return;
+      if (ts < min) min = ts;
+      if (ts > max) max = ts;
+    });
+    if (!Number.isFinite(min)) return null;
+    if (min === max) max = min + 1000;
+    return [min, max];
+  }
+
+  function renderTimeline(indices) {
+    const canvas = els.timeline;
+    const ratio = window.devicePixelRatio || 1;
+    const width = canvas.clientWidth || 600;
+    const height = 72;
+    canvas.width = Math.floor(width * ratio);
+    canvas.height = Math.floor(height * ratio);
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+    const bounds = timelineBounds(indices.length ? indices : state.entries.map(function (_, i) { return i; }));
+    canvas._bounds = bounds;
+    if (!bounds) {
+      els.rangeLabel.textContent = "Sin marcas de tiempo";
+      return;
+    }
+    const buckets = Math.max(24, Math.floor(width / 6));
+    const cols = Array.from({ length: buckets }, function () { return [0, 0, 0, 0, 0, 0, 0, 0]; });
+    const span = bounds[1] - bounds[0];
+    indices.forEach(function (index) {
+      const entry = state.entries[index];
+      if (entry.ts == null) return;
+      let b = Math.floor(((entry.ts - bounds[0]) / span) * (buckets - 1));
+      if (b < 0) b = 0;
+      if (b >= buckets) b = buckets - 1;
+      cols[b][entry.level] = (cols[b][entry.level] || 0) + 1;
+    });
+    let peak = 1;
+    cols.forEach(function (col) {
+      const sum = col.reduce(function (a, b) { return a + b; }, 0);
+      if (sum > peak) peak = sum;
+    });
+    const barW = width / buckets;
+    cols.forEach(function (col, i) {
+      let y = height - 4;
+      for (let level = 7; level >= 0; level--) {
+        const h = (col[level] / peak) * (height - 10);
+        if (!h) continue;
+        y -= h;
+        ctx.fillStyle = LEVEL_COLORS[level];
+        ctx.fillRect(i * barW, y, Math.max(1, barW - 1), h);
+      }
+    });
+    if (state.range) {
+      const x1 = ((state.range[0] - bounds[0]) / span) * width;
+      const x2 = ((state.range[1] - bounds[0]) / span) * width;
+      ctx.fillStyle = "rgba(61, 156, 240, 0.16)";
+      ctx.fillRect(x1, 0, Math.max(2, x2 - x1), height);
+    }
+    els.rangeLabel.textContent = state.range
+      ? (LogParser.formatTs(state.range[0]) + " → " + LogParser.formatTs(state.range[1]))
+      : (LogParser.formatTs(bounds[0]) + " → " + LogParser.formatTs(bounds[1]));
+    els.clearRange.hidden = !state.range;
+  }
+
+  function bindTimeline() {
+    const canvas = els.timeline;
+    let dragging = false;
+    let origin = 0;
+    function xToTs(x) {
+      const bounds = canvas._bounds;
+      if (!bounds) return null;
+      const rect = canvas.getBoundingClientRect();
+      const ratio = Math.min(1, Math.max(0, (x - rect.left) / rect.width));
+      return bounds[0] + ratio * (bounds[1] - bounds[0]);
+    }
+    canvas.addEventListener("mousedown", function (ev) {
+      dragging = true;
+      origin = ev.clientX;
+    });
+    window.addEventListener("mouseup", function (ev) {
+      if (!dragging) return;
+      dragging = false;
+      const a = xToTs(origin);
+      const b = xToTs(ev.clientX);
+      if (a == null || b == null) return;
+      if (Math.abs(ev.clientX - origin) < 4) {
+        const bounds = canvas._bounds;
+        const width = bounds[1] - bounds[0];
+        const pad = Math.max(1000, width / 40);
+        state.range = [a - pad, a + pad];
+      } else {
+        state.range = [Math.min(a, b), Math.max(a, b)];
+      }
+      rebuild();
+    });
+    canvas.addEventListener("dblclick", function () {
+      state.range = null;
+      rebuild();
+    });
+  }
+
+  async function ingestNamedTexts(items) {
+    state.parsing = true;
+    els.empty.hidden = true;
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      els.stats.textContent = "Analizando " + item.name + "…";
+      const fileId = state.nextFile++;
+      const parsed = await LogParser.parseTextAsync(item.text, fileId, function (ratio) {
+        els.stats.textContent = "Analizando " + item.name + " · " + Math.round(ratio * 100) + "%";
+      });
+      parsed.entries.forEach(function (entry) {
+        entry.search = LogParser.haystack(entry) + " " + item.name.toLowerCase();
+        state.byId.set(entry.id, entry);
+        state.entries.push(entry);
+      });
+      state.files.push({ id: fileId, name: item.name, format: parsed.format, count: parsed.entries.length });
+    }
+    state.parsing = false;
+    renderFiles();
+    rebuild();
+  }
+
+  async function ingestFiles(fileList) {
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+    const texts = [];
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i];
+      if (file.size > 450 * 1024 * 1024) {
+        toast(file.name + " supera 450 MB y se omitió.");
+        continue;
+      }
+      els.stats.textContent = "Leyendo " + file.name + "…";
+      try {
+        const expanded = await LogArchive.expandFile(file);
+        expanded.forEach(function (part) { texts.push(part); });
+      } catch (err) {
+        toast("No se pudo leer " + file.name + ": " + err.message);
+      }
+    }
+    if (!texts.length) {
+      toast("No se encontraron logs en la selección.");
+      rebuild();
+      return;
+    }
+    await ingestNamedTexts(texts);
+  }
+
+  async function walkEntry(entry, out) {
+    if (entry.isFile) {
+      const file = await new Promise(function (resolve, reject) { entry.file(resolve, reject); });
+      out.push(file);
+      return;
+    }
+    if (!entry.isDirectory) return;
+    const reader = entry.createReader();
+    const readBatch = function () {
+      return new Promise(function (resolve, reject) { reader.readEntries(resolve, reject); });
+    };
+    let batch = await readBatch();
+    while (batch.length) {
+      for (let i = 0; i < batch.length; i++) await walkEntry(batch[i], out);
+      batch = await readBatch();
+    }
+  }
+
+  async function filesFromDrop(dt) {
+    const items = Array.from(dt.items || []);
+    if (items.length && items[0].webkitGetAsEntry) {
+      const out = [];
+      for (let i = 0; i < items.length; i++) {
+        const entry = items[i].webkitGetAsEntry();
+        if (entry) await walkEntry(entry, out);
+        else if (items[i].getAsFile()) out.push(items[i].getAsFile());
+      }
+      return out;
+    }
+    return Array.from(dt.files || []);
+  }
+
+  function exportCsv() {
+    const rows = [["hora", "nivel", "canal", "archivo", "ip", "uid", "uri", "estado", "mensaje"]];
+    const indices = [];
+    if (state.groups) {
+      state.groups.forEach(function (g) { g.members.forEach(function (i) { indices.push(i); }); });
+    } else {
+      state.view.forEach(function (i) { indices.push(i); });
+    }
+    indices.forEach(function (index) {
+      const e = state.entries[index];
+      rows.push([
+        LogParser.formatTs(e.ts),
+        LogParser.levelName(e.level),
+        e.channel || "",
+        fileName(e.fileId),
+        e.ip || "",
+        e.uid || "",
+        e.uri || "",
+        e.status == null ? "" : e.status,
+        (e.message || "").replace(/\r?\n/g, " ")
+      ]);
+    });
+    const csv = rows.map(function (row) {
+      return row.map(function (cell) {
+        const value = String(cell);
+        return /[",\n]/.test(value) ? '"' + value.replace(/"/g, '""') + '"' : value;
+      }).join(",");
+    }).join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "logs-filtrados.csv";
+    a.click();
+    URL.revokeObjectURL(a.href);
+  }
+
+  function clearFilters() {
+    state.query = "";
+    els.search.value = "";
+    state.levelsOff.clear();
+    state.channelsOff.clear();
+    state.statusOff.clear();
+    state.fileOff.clear();
+    state.range = null;
+    els.groupExact.checked = false;
+    els.groupSimilar.checked = false;
+    renderFiles();
+    rebuild();
+  }
+
+  function moveSelection(delta) {
+    if (!state.view.length) return;
+    let index = 0;
+    if (state.selected) {
+      index = state.view.findIndex(function (item) { return rowModel(item).key === state.selected; });
+      if (index < 0) index = 0;
+      else index = Math.min(state.view.length - 1, Math.max(0, index + delta));
+    }
+    const key = rowModel(state.view[index]).key;
+    showDetail(key);
+    const top = index * ROW_H;
+    if (top < els.viewport.scrollTop) els.viewport.scrollTop = top;
+    if (top + ROW_H > els.viewport.scrollTop + els.viewport.clientHeight) {
+      els.viewport.scrollTop = top + ROW_H - els.viewport.clientHeight;
+    }
+  }
+
+  function applyTheme(theme) {
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem("lector-theme", theme);
+  }
+
+  document.getElementById("btn-open").addEventListener("click", function () { els.fileInput.click(); });
+  els.fileInput.addEventListener("change", function () {
+    ingestFiles(els.fileInput.files);
+    els.fileInput.value = "";
+  });
+  document.getElementById("btn-sample").addEventListener("click", function () {
+    ingestNamedTexts([
+      { name: "ejemplo-drupal-watchdog.log", text: SAMPLE.split("\n\n")[0] },
+      { name: "ejemplo-access.log", text: SAMPLE.split("\n\n")[1] },
+      { name: "ejemplo-php-errors.log", text: SAMPLE.split("\n\n")[2] }
+    ]);
+  });
+  document.getElementById("btn-paste").addEventListener("click", function () {
+    els.pasteText.value = "";
+    els.pasteDialog.showModal();
+  });
+  document.getElementById("paste-ok").addEventListener("click", function (ev) {
+    ev.preventDefault();
+    const text = els.pasteText.value;
+    els.pasteDialog.close();
+    if (text.trim()) ingestNamedTexts([{ name: "pegado.log", text: text }]);
+  });
+  document.getElementById("btn-export").addEventListener("click", exportCsv);
+  document.getElementById("btn-theme").addEventListener("click", function () {
+    applyTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light");
+    renderTimeline(state.groups ? [] : state.view);
+    rebuild();
+  });
+  document.getElementById("btn-errors").addEventListener("click", function () {
+    state.levelsOff = new Set([4, 5, 6, 7]);
+    rebuild();
+  });
+  document.getElementById("btn-clear-filters").addEventListener("click", clearFilters);
+  document.getElementById("btn-clear-range").addEventListener("click", function () {
+    state.range = null;
+    rebuild();
+  });
+  document.getElementById("btn-close-detail").addEventListener("click", function () {
+    els.detail.hidden = true;
+    state.selected = null;
+    renderList();
+  });
+  document.getElementById("btn-copy").addEventListener("click", async function () {
+    try {
+      await navigator.clipboard.writeText(els.detailMessage.textContent || "");
+      toast("Mensaje copiado");
+    } catch (err) {
+      toast("No se pudo copiar");
+    }
+  });
+
+  let searchTimer = 0;
+  els.search.addEventListener("input", function () {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(function () {
+      state.query = els.search.value.trim();
+      rebuild();
+    }, 120);
+  });
+  els.groupExact.addEventListener("change", function () {
+    if (els.groupExact.checked) els.groupSimilar.checked = false;
+    rebuild();
+  });
+  els.groupSimilar.addEventListener("change", function () {
+    if (els.groupSimilar.checked) els.groupExact.checked = false;
+    rebuild();
+  });
+  els.sortDesc.addEventListener("change", function () {
+    state.sortDesc = els.sortDesc.checked;
+    rebuild();
+  });
+  els.channelSearch.addEventListener("input", function () { renderFacets(parseQuery(state.query)); });
+
+  els.severity.addEventListener("change", function (ev) {
+    const level = Number(ev.target.dataset.level);
+    if (ev.target.checked) state.levelsOff.delete(level);
+    else state.levelsOff.add(level);
+    rebuild();
+  });
+  els.channels.addEventListener("change", function (ev) {
+    const channel = ev.target.dataset.channel;
+    if (ev.target.checked) state.channelsOff.delete(channel);
+    else state.channelsOff.add(channel);
+    rebuild();
+  });
+  els.status.addEventListener("change", function (ev) {
+    const status = ev.target.dataset.status;
+    if (ev.target.checked) state.statusOff.delete(status);
+    else state.statusOff.add(status);
+    rebuild();
+  });
+  els.fileList.addEventListener("click", function (ev) {
+    const id = ev.target.dataset.remove;
+    if (!id) return;
+    const fileId = Number(id);
+    state.files = state.files.filter(function (f) { return f.id !== fileId; });
+    state.entries = state.entries.filter(function (e) { return e.fileId !== fileId; });
+    state.byId = new Map(state.entries.map(function (e) { return [e.id, e]; }));
+    state.fileOff.delete(fileId);
+    state.selected = null;
+    els.detail.hidden = true;
+    renderFiles();
+    rebuild();
+  });
+
+  els.viewport.addEventListener("scroll", function () { renderList(); });
+  els.rows.addEventListener("click", function (ev) {
+    const row = ev.target.closest(".row");
+    if (row) showDetail(row.dataset.key);
+  });
+  els.detail.addEventListener("click", function (ev) {
+    const jump = ev.target.dataset.jump;
+    if (!jump) return;
+    if (state.groups) {
+      els.groupExact.checked = false;
+      els.groupSimilar.checked = false;
+      rebuild();
+    }
+    showDetail(jump);
+  });
+
+  window.addEventListener("keydown", function (ev) {
+    const tag = (ev.target && ev.target.tagName) || "";
+    if (ev.key === "/" && tag !== "INPUT" && tag !== "TEXTAREA") {
+      ev.preventDefault();
+      els.search.focus();
+    } else if (ev.key === "Escape") {
+      if (document.activeElement === els.search && els.search.value) {
+        els.search.value = "";
+        state.query = "";
+        rebuild();
+      } else {
+        els.detail.hidden = true;
+        state.selected = null;
+        renderList();
+      }
+    } else if (ev.key === "ArrowDown" && tag !== "INPUT" && tag !== "TEXTAREA") {
+      ev.preventDefault();
+      moveSelection(1);
+    } else if (ev.key === "ArrowUp" && tag !== "INPUT" && tag !== "TEXTAREA") {
+      ev.preventDefault();
+      moveSelection(-1);
+    }
+  });
+
+  window.addEventListener("dragenter", function (ev) {
+    ev.preventDefault();
+    state.dragDepth++;
+    els.overlay.hidden = false;
+  });
+  window.addEventListener("dragover", function (ev) { ev.preventDefault(); });
+  window.addEventListener("dragleave", function (ev) {
+    ev.preventDefault();
+    state.dragDepth = Math.max(0, state.dragDepth - 1);
+    if (!state.dragDepth) els.overlay.hidden = true;
+  });
+  window.addEventListener("drop", async function (ev) {
+    ev.preventDefault();
+    state.dragDepth = 0;
+    els.overlay.hidden = true;
+    const files = await filesFromDrop(ev.dataTransfer);
+    ingestFiles(files);
+  });
+  window.addEventListener("resize", function () { rebuild(); });
+
+  applyTheme(localStorage.getItem("lector-theme") || "dark");
+  state.sortDesc = true;
+  bindTimeline();
+  rebuild();
+})();

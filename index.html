@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lector de logs Drupal</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%23161b20'/><path d='M8 10h16M8 16h11M8 22h14' stroke='%233d9cf0' stroke-width='2' stroke-linecap='round'/></svg>">
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <span class="mark" aria-hidden="true"></span>
+      <div>
+        <strong>Lector</strong>
+        <span>Logs Drupal y Acquia</span>
+      </div>
+    </div>
+    <div class="top-actions">
+      <button type="button" id="btn-open" class="btn primary">Abrir archivos</button>
+      <button type="button" id="btn-paste" class="btn">Pegar</button>
+      <button type="button" id="btn-sample" class="btn">Ejemplo</button>
+      <button type="button" id="btn-export" class="btn" disabled>Exportar</button>
+      <button type="button" id="btn-theme" class="btn icon" title="Cambiar tema" aria-label="Cambiar tema">◐</button>
+    </div>
+    <input type="file" id="file-input" multiple hidden accept=".log,.txt,.gz,.zip,.json,.csv,text/plain,application/gzip,application/zip,application/json">
+  </header>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar">
+      <section>
+        <h2>Archivos</h2>
+        <ul id="file-list" class="file-list"></ul>
+        <p id="file-empty" class="muted">Ningún archivo cargado.</p>
+      </section>
+      <section>
+        <h2>Severidad</h2>
+        <div id="severity-filters" class="facet"></div>
+      </section>
+      <section>
+        <div class="section-head">
+          <h2>Canales</h2>
+          <input type="search" id="channel-search" placeholder="Filtrar canales" autocomplete="off">
+        </div>
+        <div id="channel-filters" class="facet channels"></div>
+      </section>
+      <section id="status-section" hidden>
+        <h2>HTTP</h2>
+        <div id="status-filters" class="facet"></div>
+      </section>
+    </aside>
+
+    <main class="main">
+      <div class="toolbar">
+        <label class="search-wrap">
+          <span class="sr">Buscar</span>
+          <input type="search" id="search" placeholder="Buscar  ·  channel:php  level:error  status:500  ip:1.2.3.4" autocomplete="off" spellcheck="false">
+        </label>
+        <label class="check"><input type="checkbox" id="group-exact"> Agrupar iguales</label>
+        <label class="check"><input type="checkbox" id="group-similar"> Agrupar similares</label>
+        <label class="check"><input type="checkbox" id="sort-desc" checked> Más recientes</label>
+        <button type="button" id="btn-errors" class="btn small">Solo errores</button>
+        <button type="button" id="btn-clear-filters" class="btn small">Limpiar</button>
+      </div>
+
+      <div class="timeline-wrap">
+        <canvas id="timeline" height="72" aria-label="Histograma temporal"></canvas>
+        <div class="timeline-meta">
+          <span id="range-label">Sin rango</span>
+          <button type="button" id="btn-clear-range" class="linkish" hidden>Quitar rango</button>
+        </div>
+      </div>
+
+      <div class="stats" id="stats">Carga un log de Drupal, Acquia u otro origen para empezar.</div>
+
+      <div class="table-head" id="table-head">
+        <span></span>
+        <span>Hora</span>
+        <span>Nivel</span>
+        <span>Canal</span>
+        <span>Mensaje</span>
+      </div>
+
+      <div class="viewport" id="viewport" tabindex="0">
+        <div class="empty" id="empty">
+          <h1>Arrastra logs aquí</h1>
+          <p>Admite watchdog de Drupal, access y error de Apache/Nginx, errores PHP, syslog, CSV, JSON, <code>.gz</code> y <code>.zip</code> de Acquia. También carpetas descomprimidas.</p>
+          <p class="muted">Atajos: <kbd>/</kbd> buscar · <kbd>↑</kbd> <kbd>↓</kbd> mover · <kbd>Esc</kbd> limpiar</p>
+        </div>
+        <div class="spacer" id="spacer"></div>
+        <div class="rows" id="rows"></div>
+      </div>
+
+      <section class="detail" id="detail" hidden>
+        <div class="detail-head">
+          <strong id="detail-title">Detalle</strong>
+          <div>
+            <button type="button" id="btn-copy" class="btn small">Copiar</button>
+            <button type="button" id="btn-close-detail" class="btn small">Cerrar</button>
+          </div>
+        </div>
+        <dl class="fields" id="detail-fields"></dl>
+        <pre id="detail-message"></pre>
+        <div id="detail-context" class="context"></div>
+        <div id="detail-occ" class="occ"></div>
+      </section>
+    </main>
+  </div>
+
+  <div class="drop-overlay" id="drop-overlay" hidden>Suelta los logs para abrirlos</div>
+  <div class="toast" id="toast" hidden></div>
+
+  <dialog id="paste-dialog">
+    <form method="dialog">
+      <h2>Pegar log</h2>
+      <textarea id="paste-text" rows="12" placeholder="Pega aquí el contenido del log"></textarea>
+      <div class="dialog-actions">
+        <button value="cancel" class="btn">Cancelar</button>
+        <button value="ok" class="btn primary" id="paste-ok">Cargar</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="js/parser.js"></script>
+  <script src="js/archive.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
