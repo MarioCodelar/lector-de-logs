@@ -74,6 +74,56 @@
     return files;
   }
 
+  function isTar(bytes) {
+    if (bytes.length < 512) return false;
+    return bytes[257] === 0x75 && bytes[258] === 0x73 && bytes[259] === 0x74 && bytes[260] === 0x61 && bytes[261] === 0x72;
+  }
+
+  function tarString(bytes, start, length) {
+    let end = start;
+    const limit = Math.min(bytes.length, start + length);
+    while (end < limit && bytes[end] !== 0) end++;
+    return new TextDecoder().decode(bytes.subarray(start, end)).trim();
+  }
+
+  function tarSize(bytes, start, length) {
+    const text = tarString(bytes, start, length).replace(/\0/g, "").trim();
+    if (!text) return 0;
+    return parseInt(text, 8) || 0;
+  }
+
+  function untar(bytes) {
+    const files = [];
+    let offset = 0;
+    let longName = "";
+    while (offset + 512 <= bytes.length) {
+      const header = bytes.subarray(offset, offset + 512);
+      offset += 512;
+      let empty = true;
+      for (let i = 0; i < 512; i++) {
+        if (header[i] !== 0) { empty = false; break; }
+      }
+      if (empty) break;
+      let name = longName || tarString(header, 0, 100);
+      longName = "";
+      const prefix = tarString(header, 345, 155);
+      if (prefix) name = prefix + "/" + name;
+      const size = tarSize(header, 124, 12);
+      const type = header[156];
+      const data = bytes.subarray(offset, Math.min(bytes.length, offset + size));
+      offset += Math.ceil(size / 512) * 512;
+      if (type === 76) {
+        longName = tarString(data, 0, data.length);
+        continue;
+      }
+      if (type !== 0 && type !== 48) continue;
+      if (!name || name.endsWith("/")) continue;
+      if (!looksLikeLog(name) && !/\.(?:tar|gz|zip|tgz)$/i.test(name)) continue;
+      files.push({ name: name.split("/").pop(), bytes: data });
+    }
+    return files;
+  }
+
   function decodeText(bytes) {
     const utf8 = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
     if (utf8.indexOf("\uFFFD") === -1) return utf8;
@@ -94,6 +144,15 @@
     if (isGzip(bytes) || /\.gz$/i.test(name)) {
       bytes = await gunzip(bytes);
       name = name.replace(/\.gz$/i, "");
+    }
+    if (isTar(bytes) || /\.tar$/i.test(name)) {
+      const inner = untar(bytes);
+      if (!inner.length) throw new Error("El archivo comprimido de Acquia no trae logs legibles.");
+      for (let i = 0; i < inner.length; i++) {
+        const nested = await expandBuffer(inner[i].name, inner[i].bytes);
+        for (let j = 0; j < nested.length; j++) out.push(nested[j]);
+      }
+      return out;
     }
     out.push({ name: name, text: decodeText(bytes) });
     return out;

@@ -33,7 +33,29 @@
     overlay: document.getElementById("drop-overlay"),
     toast: document.getElementById("toast"),
     pasteDialog: document.getElementById("paste-dialog"),
-    pasteText: document.getElementById("paste-text")
+    pasteText: document.getElementById("paste-text"),
+    findings: document.getElementById("findings"),
+    focusBar: document.getElementById("focus-bar"),
+    secCount: document.getElementById("sec-count"),
+    caseCount: document.getElementById("case-count"),
+    acquiaDialog: document.getElementById("acquia-dialog"),
+    acquiaHelp: document.getElementById("acquia-help"),
+    acquiaOffline: document.getElementById("acquia-offline"),
+    acquiaConnect: document.getElementById("acquia-connect"),
+    acquiaReady: document.getElementById("acquia-ready"),
+    acquiaKey: document.getElementById("acquia-key"),
+    acquiaSecret: document.getElementById("acquia-secret"),
+    acquiaAcli: document.getElementById("acquia-acli"),
+    acquiaAccount: document.getElementById("acquia-account"),
+    acquiaEnv: document.getElementById("acquia-env"),
+    acquiaPerm: document.getElementById("acquia-perm"),
+    acquiaLogs: document.getElementById("acquia-logs"),
+    acquiaFrom: document.getElementById("acquia-from"),
+    acquiaTo: document.getElementById("acquia-to"),
+    acquiaStatus: document.getElementById("acquia-status"),
+    acquiaLogin: document.getElementById("acquia-login"),
+    acquiaFetch: document.getElementById("acquia-fetch"),
+    acquiaLogout: document.getElementById("acquia-logout")
   };
 
   const state = {
@@ -51,7 +73,11 @@
     selected: null,
     nextFile: 1,
     dragDepth: 0,
-    parsing: false
+    parsing: false,
+    mode: "events",
+    findings: { security: [], cases: [] },
+    onlyIds: null,
+    focusLabel: ""
   };
 
   const SAMPLE = [
@@ -76,6 +102,25 @@
     "  thrown in /var/www/html/modules/image/image.module on line 88",
     "[21-Dec-2026 12:09:44 UTC] PHP Warning:  Undefined array key \"sku\" in /var/www/html/modules/custom/cart/src/Cart.php on line 51",
     "[21-Dec-2026 12:15:01 UTC] PHP Deprecated:  Optional parameter $id declared before required parameter $type in /var/www/html/modules/custom/legacy/legacy.module on line 17"
+  ].join("\n");
+
+  const SAMPLE_CASES = [
+    "Dec 21 12:16:10 web-1042 drupal: https://www.ejemplo.com|1797855370|user|198.51.100.40|https://www.ejemplo.com/user/login||0||Login attempt failed for admin.",
+    "Dec 21 12:16:18 web-1042 drupal: https://www.ejemplo.com|1797855378|user|198.51.100.40|https://www.ejemplo.com/user/login||0||Login attempt failed for admin.",
+    "Dec 21 12:16:26 web-1042 drupal: https://www.ejemplo.com|1797855386|user|198.51.100.40|https://www.ejemplo.com/user/login||0||Login attempt failed for admin.",
+    "Dec 21 12:16:34 web-1042 drupal: https://www.ejemplo.com|1797855394|user|198.51.100.40|https://www.ejemplo.com/user/login||0||Login attempt failed for admin.",
+    "Dec 21 12:16:42 web-1042 drupal: https://www.ejemplo.com|1797855402|user|198.51.100.40|https://www.ejemplo.com/user/login||0||Login attempt failed for admin.",
+    "Dec 21 12:16:50 web-1042 drupal: https://www.ejemplo.com|1797855410|user|198.51.100.40|https://www.ejemplo.com/user/login||0||Login attempt failed for admin.",
+    "Dec 21 12:16:58 web-1042 drupal: https://www.ejemplo.com|1797855418|user|198.51.100.40|https://www.ejemplo.com/user/login||0||Login attempt failed for admin.",
+    "Dec 21 12:17:06 web-1042 drupal: https://www.ejemplo.com|1797855426|user|198.51.100.40|https://www.ejemplo.com/user/login||0||Login attempt failed for admin.",
+    "",
+    "203.0.113.77 - - [21/Dec/2026:12:18:01 +0000] \"GET /sites/default/files/hero-portada.jpg HTTP/1.1\" 404 512 \"https://www.ejemplo.com/\" \"Mozilla/5.0\"",
+    "203.0.113.77 - - [21/Dec/2026:12:18:02 +0000] \"GET /sites/default/files/equipo.webp HTTP/1.1\" 404 480 \"https://www.ejemplo.com/nosotros\" \"Mozilla/5.0\"",
+    "203.0.113.77 - - [21/Dec/2026:12:18:03 +0000] \"GET /themes/custom/sitio/css/style.css HTTP/1.1\" 404 220 \"https://www.ejemplo.com/\" \"Mozilla/5.0\"",
+    "198.51.100.9 - - [21/Dec/2026:12:19:11 +0000] \"GET /.env HTTP/1.1\" 404 128 \"-\" \"Mozilla/5.0\"",
+    "198.51.100.9 - - [21/Dec/2026:12:19:12 +0000] \"GET /wp-login.php HTTP/1.1\" 404 128 \"-\" \"Mozilla/5.0\"",
+    "198.51.100.9 - - [21/Dec/2026:12:19:13 +0000] \"GET /search?q=1%20union%20select%20password HTTP/1.1\" 404 90 \"-\" \"Mozilla/5.0\"",
+    "203.0.113.18 - - [21/Dec/2026:12:09:44 +0000] \"POST /checkout HTTP/1.1\" 500 441 \"https://www.ejemplo.com/cart\" \"Mozilla/5.0\""
   ].join("\n");
 
   function toast(msg) {
@@ -168,6 +213,7 @@
   }
 
   function baseVisible(entry, query, ignore) {
+    if (state.onlyIds && !state.onlyIds.has(entry.id)) return false;
     if (state.fileOff.has(entry.fileId)) return false;
     if (ignore !== "level" && state.levelsOff.has(entry.level)) return false;
     if (ignore !== "channel" && state.channelsOff.has(entry.channel || "—")) return false;
@@ -225,9 +271,110 @@
     renderStats(matched.length);
     renderTimeline(matched);
     renderList();
+    renderFindings();
+    renderFocus();
     if (state.selected) showDetail(state.selected);
     els.exportBtn.disabled = matched.length === 0;
-    els.empty.hidden = state.entries.length > 0 || state.parsing;
+    els.empty.hidden = state.entries.length > 0 || state.parsing || state.mode !== "events";
+  }
+
+  function refreshFindings() {
+    state.findings = state.entries.length ? LogFindings.analyze(state.entries) : { security: [], cases: [] };
+    els.secCount.textContent = String(state.findings.security.length);
+    els.caseCount.textContent = String(state.findings.cases.length);
+  }
+
+  function setView(view) {
+    state.mode = view;
+    document.body.dataset.view = view;
+    document.querySelectorAll(".view-btn").forEach(function (btn) {
+      btn.classList.toggle("active", btn.dataset.view === view);
+    });
+    const events = view === "events";
+    els.findings.hidden = events;
+    els.viewport.hidden = !events;
+    document.getElementById("table-head").hidden = !events;
+    if (!events) {
+      els.detail.hidden = true;
+      state.selected = null;
+    }
+    rebuild();
+  }
+
+  function renderFocus() {
+    if (!state.onlyIds || state.mode !== "events") {
+      els.focusBar.hidden = true;
+      if (!state.onlyIds) els.focusBar.innerHTML = "";
+      return;
+    }
+    els.focusBar.hidden = false;
+    els.focusBar.innerHTML = "<span>Mostrando solo: " + esc(state.focusLabel) + "</span>" +
+      '<button type="button" class="linkish" id="btn-clear-focus">Ver todos los eventos</button>';
+  }
+
+  function renderFindings() {
+    if (state.mode === "events") return;
+    const cards = state.mode === "security" ? state.findings.security : state.findings.cases;
+    if (!state.entries.length) {
+      els.findings.innerHTML = '<div class="finding-empty"><h2>Carga logs para revisar</h2><p>Cuando haya eventos, aquí aparecen agrupados y explicados.</p></div>';
+      return;
+    }
+    if (!cards.length) {
+      els.findings.innerHTML = state.mode === "security"
+        ? '<div class="finding-empty"><h2>Sin señales de ataque</h2><p>En los logs cargados no aparecieron intentos, fuerza bruta ni datos sensibles a la vista.</p></div>'
+        : '<div class="finding-empty"><h2>Sin incidencias reconocidas</h2><p>No se vieron imágenes faltantes, archivos rotos ni los fallos habituales del sitio.</p></div>';
+      return;
+    }
+    const groups = [];
+    const seen = {};
+    cards.forEach(function (card) {
+      if (!seen[card.group]) {
+        seen[card.group] = [];
+        groups.push(card.group);
+      }
+      seen[card.group].push(card);
+    });
+    let html = state.mode === "security"
+      ? "<p class=\"finding-lead\">Cada tarjeta dice qué se vio, por qué importa y si el servidor lo rechazó o lo aceptó. No es una confirmación de que el sitio fue vulnerado.</p>"
+      : "<p class=\"finding-lead\">Casos ya reconocidos en estos logs: archivos que la página pidió y no estaban, y fallos que suelen romper el sitio.</p>";
+    groups.forEach(function (group) {
+      html += "<section class=\"finding-group\"><h2>" + esc(group) + "</h2>";
+      seen[group].forEach(function (card) {
+        html += '<article class="finding-card sev-' + esc(card.severity) + '">';
+        html += '<header><span class="pill">' + esc(card.severity) + "</span><h3>" + esc(card.title) + "</h3><strong>" + card.count.toLocaleString("es") + "</strong></header>";
+        html += "<p>" + esc(card.meaning) + "</p>";
+        if (card.extra) html += '<p class="finding-extra">' + esc(card.extra) + "</p>";
+        if (card.paths && card.paths.length) {
+          html += "<ul class=\"finding-paths\">" + card.paths.map(function (item) {
+            return "<li><span>" + esc(item.name) + "</span><b>" + item.count + "</b></li>";
+          }).join("") + "</ul>";
+        }
+        if (card.ips && card.ips.length) {
+          html += "<p class=\"finding-meta\">IPs: " + card.ips.map(function (item) {
+            return esc(item.name) + " (" + item.count + ")";
+          }).join(" · ") + "</p>";
+        }
+        if (card.samples && card.samples.length) {
+          html += "<ul class=\"finding-samples\">" + card.samples.map(function (sample) {
+            return "<li><code>" + esc(sample.text) + "</code>" + (sample.note ? "<span>" + esc(sample.note) + "</span>" : "") + "</li>";
+          }).join("") + "</ul>";
+        }
+        html += '<button type="button" class="btn small" data-finding="' + esc(card.area + ":" + card.id) + '">Ver estos eventos</button>';
+        html += "</article>";
+      });
+      html += "</section>";
+    });
+    els.findings.innerHTML = html;
+  }
+
+  function openFinding(key) {
+    const parts = key.split(":");
+    const list = parts[0] === "security" ? state.findings.security : state.findings.cases;
+    const card = list.find(function (item) { return item.id === parts[1]; });
+    if (!card) return;
+    state.onlyIds = new Set(card.ids);
+    state.focusLabel = card.title;
+    setView("events");
   }
 
   function renderStats(matched) {
@@ -545,6 +692,7 @@
       state.files.push({ id: fileId, name: item.name, format: parsed.format, count: parsed.entries.length });
     }
     state.parsing = false;
+    refreshFindings();
     renderFiles();
     rebuild();
   }
@@ -651,6 +799,8 @@
     state.statusOff.clear();
     state.fileOff.clear();
     state.range = null;
+    state.onlyIds = null;
+    state.focusLabel = "";
     els.groupExact.checked = false;
     els.groupSimilar.checked = false;
     renderFiles();
@@ -688,7 +838,9 @@
     ingestNamedTexts([
       { name: "ejemplo-drupal-watchdog.log", text: SAMPLE.split("\n\n")[0] },
       { name: "ejemplo-access.log", text: SAMPLE.split("\n\n")[1] },
-      { name: "ejemplo-php-errors.log", text: SAMPLE.split("\n\n")[2] }
+      { name: "ejemplo-php-errors.log", text: SAMPLE.split("\n\n")[2] },
+      { name: "ejemplo-casos.log", text: SAMPLE_CASES.split("\n\n")[0] },
+      { name: "ejemplo-access-casos.log", text: SAMPLE_CASES.split("\n\n")[1] }
     ]);
   });
   document.getElementById("btn-paste").addEventListener("click", function () {
@@ -779,7 +931,10 @@
     state.byId = new Map(state.entries.map(function (e) { return [e.id, e]; }));
     state.fileOff.delete(fileId);
     state.selected = null;
+    state.onlyIds = null;
+    state.focusLabel = "";
     els.detail.hidden = true;
+    refreshFindings();
     renderFiles();
     rebuild();
   });
@@ -844,8 +999,173 @@
   });
   window.addEventListener("resize", function () { rebuild(); });
 
+  document.querySelectorAll(".view-btn").forEach(function (btn) {
+    btn.addEventListener("click", function () { setView(btn.dataset.view); });
+  });
+  els.findings.addEventListener("click", function (ev) {
+    const key = ev.target.dataset.finding;
+    if (key) openFinding(key);
+  });
+  els.focusBar.addEventListener("click", function (ev) {
+    if (ev.target.id !== "btn-clear-focus") return;
+    state.onlyIds = null;
+    state.focusLabel = "";
+    rebuild();
+  });
+
+  function pad(n) { return String(n).padStart(2, "0"); }
+  function localValue(date) {
+    return date.getFullYear() + "-" + pad(date.getMonth() + 1) + "-" + pad(date.getDate()) +
+      "T" + pad(date.getHours()) + ":" + pad(date.getMinutes());
+  }
+  function withOffset(value) {
+    const date = new Date(value);
+    const offset = -date.getTimezoneOffset();
+    const sign = offset >= 0 ? "+" : "-";
+    const abs = Math.abs(offset);
+    return value + ":00" + sign + pad(Math.floor(abs / 60)) + ":" + pad(abs % 60);
+  }
+  function acquiaStatus(text) { els.acquiaStatus.textContent = text || ""; }
+
+  function showAcquiaStep(connected) {
+    els.acquiaConnect.hidden = connected;
+    els.acquiaReady.hidden = !connected;
+    els.acquiaLogin.hidden = connected;
+    els.acquiaFetch.hidden = !connected;
+    els.acquiaLogout.hidden = !connected;
+  }
+
+  async function loadAcquiaEnvironments() {
+    acquiaStatus("Buscando aplicaciones…");
+    const data = await LogAcquia.environments();
+    els.acquiaEnv.innerHTML = "";
+    data.applications.forEach(function (app) {
+      app.environments.forEach(function (env) {
+        if (!env.id) return;
+        const option = document.createElement("option");
+        option.value = env.id;
+        option.textContent = app.name + " · " + (env.label || env.name || env.id);
+        option.dataset.name = env.name || "";
+        els.acquiaEnv.appendChild(option);
+      });
+    });
+    if (!els.acquiaEnv.options.length) {
+      acquiaStatus("La cuenta entró, pero no hay entornos visibles.");
+      return;
+    }
+    await checkAcquiaPermission();
+  }
+
+  async function checkAcquiaPermission() {
+    const environment = els.acquiaEnv.value;
+    if (!environment) return;
+    els.acquiaPerm.textContent = "Comprobando el permiso de descarga…";
+    els.acquiaPerm.className = "perm";
+    els.acquiaFetch.disabled = true;
+    const result = await LogAcquia.check(environment);
+    if (!result.allowed) {
+      els.acquiaPerm.textContent = result.error || "Esta cuenta no puede descargar logs de este entorno.";
+      els.acquiaPerm.className = "perm no";
+      els.acquiaLogs.innerHTML = "";
+      acquiaStatus("");
+      return;
+    }
+    els.acquiaPerm.textContent = "Esta cuenta puede descargar logs de este entorno.";
+    els.acquiaPerm.className = "perm yes";
+    const labels = result.labels || {};
+    els.acquiaLogs.innerHTML = (result.logs || []).map(function (name) {
+      const checked = name === "apache-access" || name === "php-error" || name === "drupal-watchdog" ? " checked" : "";
+      return '<label><input type="checkbox" value="' + esc(name) + '"' + checked + "> " + esc(labels[name] || name) + "</label>";
+    }).join("");
+    els.acquiaFetch.disabled = false;
+    acquiaStatus("");
+  }
+
+  async function openAcquia() {
+    els.acquiaDialog.showModal();
+    acquiaStatus("");
+    els.acquiaOffline.hidden = true;
+    try {
+      const info = await LogAcquia.status();
+      els.acquiaAcli.hidden = !info.acli;
+      if (info.connected) {
+        els.acquiaAccount.textContent = "Conectado como " + (info.account || "Acquia") + ".";
+        showAcquiaStep(true);
+        await loadAcquiaEnvironments();
+      } else {
+        showAcquiaStep(false);
+      }
+    } catch (err) {
+      els.acquiaOffline.hidden = false;
+      els.acquiaConnect.hidden = true;
+      els.acquiaReady.hidden = true;
+      els.acquiaLogin.hidden = true;
+      els.acquiaFetch.hidden = true;
+      els.acquiaLogout.hidden = true;
+    }
+  }
+
+  document.getElementById("btn-acquia").addEventListener("click", openAcquia);
+  els.acquiaLogin.addEventListener("click", async function () {
+    acquiaStatus("Conectando…");
+    try {
+      await LogAcquia.login({ mode: "api", key: els.acquiaKey.value.trim(), secret: els.acquiaSecret.value });
+      els.acquiaSecret.value = "";
+      els.acquiaAccount.textContent = "Conectado.";
+      showAcquiaStep(true);
+      await loadAcquiaEnvironments();
+    } catch (err) {
+      acquiaStatus(err.message);
+    }
+  });
+  els.acquiaAcli.addEventListener("click", async function () {
+    acquiaStatus("Usando Acquia CLI…");
+    try {
+      await LogAcquia.login({ mode: "acli" });
+      els.acquiaAccount.textContent = "Conectado con Acquia CLI.";
+      showAcquiaStep(true);
+      await loadAcquiaEnvironments();
+    } catch (err) {
+      acquiaStatus(err.message);
+    }
+  });
+  els.acquiaEnv.addEventListener("change", function () {
+    checkAcquiaPermission().catch(function (err) { acquiaStatus(err.message); });
+  });
+  els.acquiaLogout.addEventListener("click", async function () {
+    await LogAcquia.logout();
+    els.acquiaKey.value = "";
+    els.acquiaSecret.value = "";
+    showAcquiaStep(false);
+    acquiaStatus("Sesión cerrada. La clave no quedó guardada.");
+  });
+  els.acquiaFetch.addEventListener("click", async function () {
+    const logs = Array.from(els.acquiaLogs.querySelectorAll("input:checked")).map(function (input) { return input.value; });
+    els.acquiaFetch.disabled = true;
+    try {
+      const file = await LogAcquia.fetchLogs({
+        environment: els.acquiaEnv.value,
+        logs: logs,
+        from: withOffset(els.acquiaFrom.value),
+        to: withOffset(els.acquiaTo.value)
+      }, acquiaStatus);
+      els.acquiaDialog.close();
+      await ingestFiles([file]);
+      toast("Logs de Acquia cargados");
+    } catch (err) {
+      acquiaStatus(err.message);
+    }
+    els.acquiaFetch.disabled = false;
+  });
+
+  const now = new Date();
+  const earlier = new Date(now.getTime() - 6 * 60 * 60 * 1000);
+  els.acquiaFrom.value = localValue(earlier);
+  els.acquiaTo.value = localValue(now);
+
   applyTheme(localStorage.getItem("lector-theme") || "dark");
   state.sortDesc = true;
+  document.body.dataset.view = "events";
   bindTimeline();
   rebuild();
 })();
