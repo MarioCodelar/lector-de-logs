@@ -213,6 +213,24 @@
       }
     },
     {
+      id: "slow-code",
+      title: "Peticiones lentas por el código",
+      meaning: "PHP tardó 2 segundos o más y casi no hubo espera. El tiempo se fue en la propia petición: código, consultas o un servicio externo.",
+      test: function (entry) { return entry.phpTime >= 2 && !(entry.queueWait >= 1); }
+    },
+    {
+      id: "php-queue",
+      title: "Peticiones esperando un proceso PHP",
+      meaning: "La petición esperó 1 segundo o más a que hubiera un proceso PHP libre. Eso apunta a saturación, no a un fallo puntual del código.",
+      test: function (entry) { return entry.queueWait >= 1; }
+    },
+    {
+      id: "slow-http",
+      title: "Respuestas lentas del servidor",
+      meaning: "Apache tardó 2 segundos o más en entregar la respuesta, y no hay un tiempo de PHP para separar la causa.",
+      test: function (entry) { return entry.requestTime >= 2 && entry.phpTime == null; }
+    },
+    {
       id: "cron",
       title: "Tareas programadas con problema",
       meaning: "El cron de Drupal o una tarea de Acquia dejó un error o no terminó como se esperaba.",
@@ -376,8 +394,8 @@
       return cardFrom({
         id: rule.id,
         area: "cases",
-        group: rule.id === "images" || rule.id === "css" || rule.id === "js" || rule.id === "fonts" || rule.id === "media" ? "Archivos que faltan" : "Fallos del sitio",
-        severity: rule.id === "server" || rule.id === "php" || rule.id === "database" || rule.id === "memory" ? "alta" : "media",
+        group: rule.id === "images" || rule.id === "css" || rule.id === "js" || rule.id === "fonts" || rule.id === "media" ? "Archivos que faltan" : (rule.id === "slow-code" || rule.id === "php-queue" || rule.id === "slow-http" ? "Lentitud" : "Fallos del sitio"),
+        severity: rule.id === "server" || rule.id === "php" || rule.id === "database" || rule.id === "memory" || rule.id === "php-queue" ? "alta" : "media",
         title: rule.title,
         meaning: rule.meaning
       }, bucket, null, "");
@@ -406,5 +424,64 @@
     };
   }
 
-  global.LogFindings = { analyze: analyze };
+  function signature(entry) {
+    return (entry.channel || "") + "|" + String(entry.message || "")
+      .toLowerCase()
+      .replace(/\b\d{1,3}(?:\.\d{1,3}){3}\b/g, "#")
+      .replace(/\b\d+\b/g, "#")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 180);
+  }
+
+  function bag(entries) {
+    const map = new Map();
+    let errors = 0;
+    entries.forEach(function (entry) {
+      if (entry.level <= 3) errors++;
+      const key = signature(entry);
+      let item = map.get(key);
+      if (!item) {
+        item = { key: key, count: 0, sample: (entry.message || "").split("\n")[0], ids: [] };
+        map.set(key, item);
+      }
+      item.count++;
+      if (item.ids.length < 80) item.ids.push(entry.id);
+    });
+    return { map: map, errors: errors, total: entries.length };
+  }
+
+  function compare(before, after) {
+    const left = bag(before);
+    const right = bag(after);
+    const newer = [];
+    const gone = [];
+    const up = [];
+    const down = [];
+    right.map.forEach(function (item, key) {
+      const prev = left.map.get(key);
+      if (!prev) newer.push({ sample: item.sample, before: 0, after: item.count, ids: item.ids });
+      else if (item.count > prev.count) up.push({ sample: item.sample, before: prev.count, after: item.count, ids: item.ids });
+    });
+    left.map.forEach(function (item, key) {
+      const next = right.map.get(key);
+      if (!next) gone.push({ sample: item.sample, before: item.count, after: 0, ids: item.ids });
+      else if (next.count < item.count) down.push({ sample: item.sample, before: item.count, after: next.count, ids: next.ids });
+    });
+    function rank(list) {
+      return list.sort(function (a, b) { return (b.after + b.before) - (a.after + a.before); }).slice(0, 8);
+    }
+    return {
+      beforeTotal: left.total,
+      afterTotal: right.total,
+      beforeErrors: left.errors,
+      afterErrors: right.errors,
+      newer: rank(newer),
+      gone: rank(gone),
+      up: rank(up),
+      down: rank(down)
+    };
+  }
+
+  global.LogFindings = { analyze: analyze, compare: compare };
 })(typeof self !== "undefined" ? self : this);

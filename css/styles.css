@@ -441,6 +441,38 @@ body[data-view="cases"] .timeline-wrap { display: none; }
 }
 .finding-samples span, .finding-meta { color: var(--muted); font-size: 12px; }
 .finding-card .btn { margin-top: 10px; }
+.compare {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px;
+  margin-bottom: 14px;
+}
+.compare h2 { margin: 0 0 8px; font-size: 15px; }
+.compare-picks { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.compare-picks label { display: block; color: var(--muted); font-size: 12px; }
+.compare-picks select {
+  width: 100%;
+  margin-top: 4px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 6px 8px;
+}
+.compare-stats { margin: 8px 0 0; color: var(--muted); }
+.compare h3 { margin: 10px 0 4px; font-size: 12px; color: var(--muted); }
+.compare ul { list-style: none; margin: 0; padding: 0; }
+.compare li { padding: 3px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.ignore-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.ignore-list { display: flex; flex-direction: column; gap: 4px; }
+.ignore-list button {
+  text-align: left;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  border-radius: 7px;
+  padding: 4px 7px;
+}
+.trail button { font-family: var(--mono); }
 
 dialog.wide { width: min(760px, calc(100vw - 32px)); }
 #acquia-form label, #acquia-ready label { display: block; margin: 8px 0; }
@@ -468,6 +500,6 @@ dialog.wide { width: min(760px, calc(100vw - 32px)); }
   .detail { max-height: 34%; }
   .table-head span:nth-child(4), .row .channel { display: none; }
   .top { flex-wrap: wrap; }
-  .range-grid { grid-template-columns: 1fr; }
+  .range-grid, .compare-picks { grid-template-columns: 1fr; }
   .views { flex-wrap: wrap; }
 }

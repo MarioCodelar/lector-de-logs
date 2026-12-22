@@ -55,7 +55,9 @@
     acquiaStatus: document.getElementById("acquia-status"),
     acquiaLogin: document.getElementById("acquia-login"),
     acquiaFetch: document.getElementById("acquia-fetch"),
-    acquiaLogout: document.getElementById("acquia-logout")
+    acquiaLogout: document.getElementById("acquia-logout"),
+    ignoreSection: document.getElementById("ignore-section"),
+    ignoreList: document.getElementById("ignore-list")
   };
 
   const state = {
@@ -77,7 +79,11 @@
     mode: "events",
     findings: { security: [], cases: [] },
     onlyIds: null,
-    focusLabel: ""
+    focusLabel: "",
+    ignoreIps: new Set(),
+    ignorePaths: new Set(),
+    compareA: null,
+    compareB: null
   };
 
   const SAMPLE = [
@@ -161,7 +167,7 @@
       if (cut > 0) {
         const key = token.slice(0, cut).toLowerCase();
         const value = token.slice(cut + 1).toLowerCase();
-        if (["channel", "canal", "level", "nivel", "status", "ip", "file", "archivo", "uid", "uri", "method"].indexOf(key) !== -1 && value) {
+        if (["channel", "canal", "level", "nivel", "status", "ip", "file", "archivo", "uid", "uri", "method", "rid"].indexOf(key) !== -1 && value) {
           fields.push({ key: key, value: value, neg: neg });
           return;
         }
@@ -191,7 +197,40 @@
     if (key === "uid") return entry.uid || "";
     if (key === "uri") return entry.uri || "";
     if (key === "method") return entry.method || "";
+    if (key === "rid") return entry.requestId || "";
     return "";
+  }
+
+  function pathOf(entry) {
+    const uri = entry.uri || "";
+    if (/^https?:\/\//i.test(uri)) {
+      try { return new URL(uri).pathname; } catch (err) { return uri.split("?")[0]; }
+    }
+    return uri.split("?")[0];
+  }
+
+  function isIgnored(entry) {
+    if (entry.ip && state.ignoreIps.has(entry.ip)) return true;
+    const path = pathOf(entry);
+    return !!(path && state.ignorePaths.has(path));
+  }
+
+  function saveIgnore() {
+    localStorage.setItem("lector-ignore", JSON.stringify({
+      ips: Array.from(state.ignoreIps),
+      paths: Array.from(state.ignorePaths)
+    }));
+  }
+
+  function loadIgnore() {
+    try {
+      const saved = JSON.parse(localStorage.getItem("lector-ignore") || "{}");
+      state.ignoreIps = new Set(saved.ips || []);
+      state.ignorePaths = new Set(saved.paths || []);
+    } catch (err) {
+      state.ignoreIps = new Set();
+      state.ignorePaths = new Set();
+    }
   }
 
   function matchesQuery(entry, query) {
@@ -213,6 +252,7 @@
   }
 
   function baseVisible(entry, query, ignore) {
+    if (isIgnored(entry)) return false;
     if (state.onlyIds && !state.onlyIds.has(entry.id)) return false;
     if (state.fileOff.has(entry.fileId)) return false;
     if (ignore !== "level" && state.levelsOff.has(entry.level)) return false;
@@ -273,13 +313,19 @@
     renderList();
     renderFindings();
     renderFocus();
+    renderIgnore();
     if (state.selected) showDetail(state.selected);
     els.exportBtn.disabled = matched.length === 0;
     els.empty.hidden = state.entries.length > 0 || state.parsing || state.mode !== "events";
   }
 
+  function activeEntries() {
+    return state.entries.filter(function (entry) { return !isIgnored(entry); });
+  }
+
   function refreshFindings() {
-    state.findings = state.entries.length ? LogFindings.analyze(state.entries) : { security: [], cases: [] };
+    const entries = activeEntries();
+    state.findings = entries.length ? LogFindings.analyze(entries) : { security: [], cases: [] };
     els.secCount.textContent = String(state.findings.security.length);
     els.caseCount.textContent = String(state.findings.cases.length);
   }
@@ -312,17 +358,58 @@
       '<button type="button" class="linkish" id="btn-clear-focus">Ver todos los eventos</button>';
   }
 
+  function renderIgnore() {
+    const items = [];
+    state.ignoreIps.forEach(function (ip) { items.push({ kind: "ip", value: ip, label: "IP " + ip }); });
+    state.ignorePaths.forEach(function (path) { items.push({ kind: "path", value: path, label: "Ruta " + path }); });
+    els.ignoreSection.hidden = items.length === 0;
+    els.ignoreList.innerHTML = items.map(function (item) {
+      return '<button type="button" data-unignore="' + esc(item.kind) + '" data-value="' + esc(item.value) + '">' + esc(item.label) + " · quitar</button>";
+    }).join("");
+  }
+
+  function compareHtml() {
+    if (state.files.length < 2) return "";
+    if (!state.files.some(function (file) { return file.id === state.compareA; })) state.compareA = state.files[state.files.length - 2].id;
+    if (!state.files.some(function (file) { return file.id === state.compareB; })) state.compareB = state.files[state.files.length - 1].id;
+    const options = function (selected) {
+      return state.files.map(function (file) {
+        return '<option value="' + file.id + '"' + (file.id === selected ? " selected" : "") + ">" + esc(file.name) + "</option>";
+      }).join("");
+    };
+    const before = activeEntries().filter(function (entry) { return entry.fileId === state.compareA; });
+    const after = activeEntries().filter(function (entry) { return entry.fileId === state.compareB; });
+    const result = LogFindings.compare(before, after);
+    function list(title, rows) {
+      if (!rows.length) return "";
+      return "<h3>" + title + "</h3><ul>" + rows.map(function (row) {
+        return "<li>" + esc(row.sample) + " · " + row.before + " → " + row.after + "</li>";
+      }).join("") + "</ul>";
+    }
+    return '<section class="compare"><h2>Comparar dos archivos</h2>' +
+      '<div class="compare-picks"><label>Antes<select id="compare-a">' + options(state.compareA) + "</select></label>" +
+      '<label>Después<select id="compare-b">' + options(state.compareB) + "</select></label></div>" +
+      '<p class="compare-stats">Eventos ' + result.beforeTotal + " → " + result.afterTotal +
+      " · errores " + result.beforeErrors + " → " + result.afterErrors + "</p>" +
+      list("Apareció después", result.newer) +
+      list("Ya no aparece", result.gone) +
+      list("Subió", result.up) +
+      list("Bajó", result.down) +
+      "</section>";
+  }
+
   function renderFindings() {
     if (state.mode === "events") return;
     const cards = state.mode === "security" ? state.findings.security : state.findings.cases;
+    const compare = compareHtml();
     if (!state.entries.length) {
       els.findings.innerHTML = '<div class="finding-empty"><h2>Carga logs para revisar</h2><p>Cuando haya eventos, aquí aparecen agrupados y explicados.</p></div>';
       return;
     }
     if (!cards.length) {
-      els.findings.innerHTML = state.mode === "security"
+      els.findings.innerHTML = compare + (state.mode === "security"
         ? '<div class="finding-empty"><h2>Sin señales de ataque</h2><p>En los logs cargados no aparecieron intentos, fuerza bruta ni datos sensibles a la vista.</p></div>'
-        : '<div class="finding-empty"><h2>Sin incidencias reconocidas</h2><p>No se vieron imágenes faltantes, archivos rotos ni los fallos habituales del sitio.</p></div>';
+        : '<div class="finding-empty"><h2>Sin incidencias reconocidas</h2><p>No se vieron imágenes faltantes, archivos rotos ni los fallos habituales del sitio.</p></div>');
       return;
     }
     const groups = [];
@@ -334,9 +421,9 @@
       }
       seen[card.group].push(card);
     });
-    let html = state.mode === "security"
+    let html = compare + (state.mode === "security"
       ? "<p class=\"finding-lead\">Cada tarjeta dice qué se vio, por qué importa y si el servidor lo rechazó o lo aceptó. No es una confirmación de que el sitio fue vulnerado.</p>"
-      : "<p class=\"finding-lead\">Casos ya reconocidos en estos logs: archivos que la página pidió y no estaban, y fallos que suelen romper el sitio.</p>";
+      : "<p class=\"finding-lead\">Casos ya reconocidos en estos logs: archivos que la página pidió y no estaban, y fallos que suelen romper el sitio.</p>");
     groups.forEach(function (group) {
       html += "<section class=\"finding-group\"><h2>" + esc(group) + "</h2>";
       seen[group].forEach(function (card) {
@@ -523,6 +610,7 @@
       entry = state.byId.get(key);
     }
     if (!entry) { els.detail.hidden = true; return; }
+    els.detail.querySelectorAll(".ignore-actions, .trail").forEach(function (node) { node.remove(); });
     els.detail.hidden = false;
     els.detailTitle.textContent = group ? ("Grupo · " + group.count + " repeticiones") : ("Línea " + entry.line);
     els.detailFields.innerHTML =
@@ -538,8 +626,18 @@
       field("Estado", entry.status) +
       field("Bytes", entry.bytes) +
       field("Host", entry.host) +
+      field("Petición", entry.requestId) +
+      field("Tiempo PHP", entry.phpTime == null ? "" : entry.phpTime.toFixed(3) + " s") +
+      field("Espera PHP", entry.queueWait == null ? "" : entry.queueWait.toFixed(3) + " s") +
+      field("Tiempo Apache", entry.requestTime == null ? "" : entry.requestTime.toFixed(3) + " s") +
       (group ? field("Primera", LogParser.formatTs(group.first)) + field("Última", LogParser.formatTs(group.last)) : "");
     els.detailMessage.textContent = entry.message || entry.raw;
+    const ignorePath = pathOf(entry);
+    let ignoreHtml = '<div class="ignore-actions">';
+    if (entry.ip) ignoreHtml += '<button type="button" class="btn small" data-ignore-ip="' + esc(entry.ip) + '">Ignorar esta IP</button>';
+    if (ignorePath) ignoreHtml += '<button type="button" class="btn small" data-ignore-path="' + esc(ignorePath) + '">Ignorar esta ruta</button>';
+    ignoreHtml += "</div>";
+    if (entry.ip || ignorePath) els.detailFields.insertAdjacentHTML("afterend", ignoreHtml);
 
     const siblings = state.entries.filter(function (e) { return e.fileId === entry.fileId; });
     const pos = siblings.findIndex(function (e) { return e.id === entry.id; });
@@ -552,6 +650,19 @@
         esc(LogParser.formatTs(item.ts) + "  " + (item.message || "").split("\n")[0]) + "</button>";
     }
     els.detailContext.innerHTML = html;
+
+    if (entry.requestId) {
+      const related = state.entries.filter(function (item) { return item.requestId === entry.requestId && !isIgnored(item); });
+      related.sort(function (a, b) { return (a.ts || 0) - (b.ts || 0); });
+      let trail = '<div class="trail"><h3>Misma petición</h3><p class="muted">' + esc(entry.requestId) + "</p>";
+      related.forEach(function (item) {
+        trail += '<button type="button" data-jump="' + esc(item.id) + '" class="' + (item.id === entry.id ? "current" : "") + '">' +
+          esc(LogParser.formatTs(item.ts) + "  " + fileName(item.fileId) + "  " + (item.message || "").split("\n")[0]) + "</button>";
+      });
+      if (related.length < 2) trail += '<p class="muted">No hay otras líneas con este identificador en los logs cargados.</p>';
+      trail += "</div>";
+      els.detailContext.insertAdjacentHTML("beforebegin", trail);
+    }
 
     if (group) {
       let occ = "<h3>Ocurrencias</h3>";
@@ -791,6 +902,34 @@
     URL.revokeObjectURL(a.href);
   }
 
+  function exportReport() {
+    const cards = state.mode === "security" ? state.findings.security : state.findings.cases;
+    const title = state.mode === "security" ? "Informe de seguridad" : "Informe de incidencias";
+    let html = "<!DOCTYPE html><html lang=\"es\"><head><meta charset=\"utf-8\"><title>" + title + "</title>";
+    html += "<style>body{font:15px/1.45 Segoe UI,sans-serif;max-width:860px;margin:32px auto;padding:0 16px;color:#1b242c} h1{font-size:24px} article{border:1px solid #d5dee6;border-radius:10px;padding:12px;margin:10px 0} .muted{color:#5d6b76} code{font-size:13px}</style></head><body>";
+    html += "<h1>" + title + "</h1><p class=\"muted\">Archivos: " + state.files.map(function (file) { return esc(file.name); }).join(", ") + "</p>";
+    if (state.ignoreIps.size || state.ignorePaths.size) {
+      html += "<p class=\"muted\">Se omitió el ruido ignorado: " +
+        Array.from(state.ignoreIps).concat(Array.from(state.ignorePaths)).map(esc).join(", ") + "</p>";
+    }
+    if (state.files.length >= 2) html += compareHtml().replace(/<select[\s\S]*?<\/select>/g, "");
+    if (!cards.length) html += "<p>No hay hallazgos en esta vista.</p>";
+    cards.forEach(function (card) {
+      html += "<article><h2>" + esc(card.title) + " · " + card.count + "</h2><p>" + esc(card.meaning) + "</p>";
+      if (card.extra) html += "<p>" + esc(card.extra) + "</p>";
+      if (card.paths && card.paths.length) html += "<p>" + card.paths.map(function (item) { return esc(item.name) + " (" + item.count + ")"; }).join("<br>") + "</p>";
+      if (card.ips && card.ips.length) html += "<p class=\"muted\">IPs: " + card.ips.map(function (item) { return esc(item.name) + " (" + item.count + ")"; }).join(", ") + "</p>";
+      html += "</article>";
+    });
+    html += "</body></html>";
+    const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = state.mode === "security" ? "informe-seguridad.html" : "informe-incidencias.html";
+    a.click();
+    URL.revokeObjectURL(a.href);
+  }
+
   function clearFilters() {
     state.query = "";
     els.search.value = "";
@@ -840,7 +979,22 @@
       { name: "ejemplo-access.log", text: SAMPLE.split("\n\n")[1] },
       { name: "ejemplo-php-errors.log", text: SAMPLE.split("\n\n")[2] },
       { name: "ejemplo-casos.log", text: SAMPLE_CASES.split("\n\n")[0] },
-      { name: "ejemplo-access-casos.log", text: SAMPLE_CASES.split("\n\n")[1] }
+      { name: "ejemplo-access-casos.log", text: SAMPLE_CASES.split("\n\n")[1] },
+      { name: "ejemplo-drupal-requests.log", text: [
+        "[21/Dec/2026:12:01:04 +0000] www.ejemplo.com GET /node/12 http_code=500 query= uid=1 php_pid=42 php_time=0.180 queue_wait=0 request_id=\"v-ejemplo-node12\" drupal_version=\"10.3.0\"",
+        "[21/Dec/2026:12:20:01 +0000] www.ejemplo.com GET /buscar http_code=200 query=q=hola uid=0 php_pid=44 php_time=4.800 queue_wait=0 request_id=\"v-ejemplo-lento\" drupal_version=\"10.3.0\"",
+        "[21/Dec/2026:12:21:10 +0000] www.ejemplo.com GET /checkout http_code=200 query= uid=44 php_pid=45 php_time=0.220 queue_wait=3.000 request_id=\"v-ejemplo-cola\" drupal_version=\"10.3.0\""
+      ].join("\n") },
+      { name: "ejemplo-access-peticion.log", text: [
+        "203.0.113.10 - - [21/Dec/2026:12:01:04 +0000] \"GET /node/12 HTTP/1.1\" 500 612 \"https://www.ejemplo.com/\" \"Mozilla/5.0\" request_time=210000 request_id=\"v-ejemplo-node12\"",
+        "203.0.113.55 - - [21/Dec/2026:12:20:01 +0000] \"GET /buscar?q=hola HTTP/1.1\" 200 1200 \"https://www.ejemplo.com/\" \"Mozilla/5.0\" request_time=4900000 request_id=\"v-ejemplo-lento\""
+      ].join("\n") },
+      { name: "ejemplo-php-peticion.log", text: "[21-Dec-2026 12:01:04 UTC] PHP Fatal error:  Uncaught Error: Call to undefined function imagewebp() in /var/www/html/modules/image/image.module on line 88\nrequest_id=\"v-ejemplo-node12\"" },
+      { name: "ejemplo-ayer.log", text: "203.0.113.77 - - [20/Dec/2026:12:18:01 +0000] \"GET /sites/default/files/hero-portada.jpg HTTP/1.1\" 404 512 \"https://www.ejemplo.com/\" \"Mozilla/5.0\"" },
+      { name: "ejemplo-hoy.log", text: [
+        "203.0.113.77 - - [21/Dec/2026:12:18:01 +0000] \"GET /sites/default/files/hero-portada.jpg HTTP/1.1\" 404 512 \"https://www.ejemplo.com/\" \"Mozilla/5.0\"",
+        "203.0.113.77 - - [21/Dec/2026:12:18:02 +0000] \"GET /sites/default/files/equipo.webp HTTP/1.1\" 404 480 \"https://www.ejemplo.com/nosotros\" \"Mozilla/5.0\""
+      ].join("\n") }
     ]);
   });
   document.getElementById("btn-paste").addEventListener("click", function () {
@@ -853,7 +1007,10 @@
     els.pasteDialog.close();
     if (text.trim()) ingestNamedTexts([{ name: "pegado.log", text: text }]);
   });
-  document.getElementById("btn-export").addEventListener("click", exportCsv);
+  document.getElementById("btn-export").addEventListener("click", function () {
+    if (state.mode === "events") exportCsv();
+    else exportReport();
+  });
   document.getElementById("btn-theme").addEventListener("click", function () {
     applyTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light");
     renderTimeline(state.groups ? [] : state.view);
@@ -945,6 +1102,19 @@
     if (row) showDetail(row.dataset.key);
   });
   els.detail.addEventListener("click", function (ev) {
+    const ignoreIp = ev.target.dataset.ignoreIp;
+    const ignorePath = ev.target.dataset.ignorePath;
+    if (ignoreIp || ignorePath) {
+      if (ignoreIp) state.ignoreIps.add(ignoreIp);
+      if (ignorePath) state.ignorePaths.add(ignorePath);
+      saveIgnore();
+      els.detail.hidden = true;
+      state.selected = null;
+      refreshFindings();
+      rebuild();
+      toast(ignoreIp ? "IP ignorada" : "Ruta ignorada");
+      return;
+    }
     const jump = ev.target.dataset.jump;
     if (!jump) return;
     if (state.groups) {
@@ -1005,6 +1175,22 @@
   els.findings.addEventListener("click", function (ev) {
     const key = ev.target.dataset.finding;
     if (key) openFinding(key);
+  });
+  els.findings.addEventListener("change", function (ev) {
+    if (ev.target.id === "compare-a") state.compareA = Number(ev.target.value);
+    else if (ev.target.id === "compare-b") state.compareB = Number(ev.target.value);
+    else return;
+    renderFindings();
+  });
+  els.ignoreList.addEventListener("click", function (ev) {
+    const kind = ev.target.dataset.unignore;
+    const value = ev.target.dataset.value;
+    if (!kind || !value) return;
+    if (kind === "ip") state.ignoreIps.delete(value);
+    else state.ignorePaths.delete(value);
+    saveIgnore();
+    refreshFindings();
+    rebuild();
   });
   els.focusBar.addEventListener("click", function (ev) {
     if (ev.target.id !== "btn-clear-focus") return;
@@ -1163,6 +1349,7 @@
   els.acquiaFrom.value = localValue(earlier);
   els.acquiaTo.value = localValue(now);
 
+  loadIgnore();
   applyTheme(localStorage.getItem("lector-theme") || "dark");
   state.sortDesc = true;
   document.body.dataset.view = "events";

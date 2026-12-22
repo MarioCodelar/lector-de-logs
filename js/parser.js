@@ -154,6 +154,40 @@
     return entry;
   }
 
+  function readMeta(entry) {
+    const blob = (entry.raw || "") + "\n" + (entry.message || "");
+    const rid = blob.match(/request_id="([^"]+)"/);
+    if (rid && rid[1] && rid[1] !== "-") entry.requestId = rid[1];
+    const requestTime = blob.match(/\brequest_time=(\d+)/);
+    if (requestTime) entry.requestTime = Number(requestTime[1]) / 1000000;
+    const phpTime = blob.match(/\bphp_time=([0-9.]+)/);
+    if (phpTime) entry.phpTime = Number(phpTime[1]);
+    const queue = blob.match(/\bqueue_wait=(-?[0-9.]+)/);
+    if (queue) entry.queueWait = Number(queue[1]);
+    return entry;
+  }
+
+  function tryDrupalRequest(fileId, lineNo, line) {
+    if (line.indexOf("php_time=") === -1) return null;
+    const m = line.match(/^\[([^\]]+)\]\s+(\S+)\s+(?:([A-Z]+)\s+)?(\S+)\s+(.*)$/);
+    if (!m || m[5].indexOf("php_time=") === -1) return null;
+    const entry = baseEntry(fileId, lineNo, line);
+    entry.ts = parseApacheTime(m[1]);
+    entry.host = m[2];
+    entry.method = m[3] || "";
+    entry.uri = m[4];
+    const code = m[5].match(/\bhttp_code=(\d{3})/);
+    entry.status = code ? Number(code[1]) : null;
+    const uid = m[5].match(/\buid=(\d+)/);
+    entry.uid = uid ? uid[1] : "";
+    const query = m[5].match(/\bquery=(\S*)/);
+    if (query && query[1]) entry.uri += (entry.uri.indexOf("?") === -1 ? "?" : "&") + query[1];
+    entry.channel = "drupal-request";
+    entry.level = entry.status == null ? 6 : httpLevel(entry.status);
+    entry.message = (entry.method ? entry.method + " " : "") + entry.uri + (entry.status != null ? " → " + entry.status : "");
+    return readMeta(entry);
+  }
+
   function tryAccess(fileId, lineNo, line) {
     const m = line.match(/^(\S+)\s+\S+\s+\S+\s+\[([^\]]+)\]\s+"([A-Z]+)\s+([^"]*?)\s+HTTP\/[^"]*"\s+(\d{3})\s+(\S+)(?:\s+"([^"]*)"\s+"([^"]*)")?/);
     if (!m) return null;
@@ -215,11 +249,12 @@
 
   function scoreFormat(lines) {
     const sample = lines.filter(Boolean).slice(0, 80);
-    const scores = { watchdog: 0, access: 0, apache: 0, php: 0 };
+    const scores = { watchdog: 0, access: 0, drupal: 0, apache: 0, php: 0 };
     for (let i = 0; i < sample.length; i++) {
       const line = sample[i];
       if (tryWatchdog(0, 0, line)) scores.watchdog++;
       else if (tryAccess(0, 0, line)) scores.access++;
+      else if (tryDrupalRequest(0, 0, line)) scores.drupal++;
       else if (tryApacheError(0, 0, line)) scores.apache++;
       else if (tryPhp(0, 0, line)) scores.php++;
     }
@@ -243,15 +278,17 @@
     if (format === "apache" && !/^\[/.test(line)) return true;
     if (format === "watchdog" && line.indexOf("|") === -1) return true;
     if (format === "access" && !/^\S+\s+\S+\s+\S+\s+\[/.test(line)) return true;
+    if (format === "drupal" && !/^\[/.test(line)) return true;
     return false;
   }
 
   function parseLine(format, fileId, lineNo, line) {
     if (format === "watchdog") return tryWatchdog(fileId, lineNo, line) || tryGeneric(fileId, lineNo, line);
-    if (format === "access") return tryAccess(fileId, lineNo, line) || tryGeneric(fileId, lineNo, line);
-    if (format === "apache") return tryApacheError(fileId, lineNo, line) || tryPhp(fileId, lineNo, line) || tryGeneric(fileId, lineNo, line);
-    if (format === "php") return tryPhp(fileId, lineNo, line) || tryGeneric(fileId, lineNo, line);
-    return tryWatchdog(fileId, lineNo, line) || tryAccess(fileId, lineNo, line) || tryApacheError(fileId, lineNo, line) || tryPhp(fileId, lineNo, line) || tryGeneric(fileId, lineNo, line);
+    if (format === "access") return readMeta(tryAccess(fileId, lineNo, line) || tryGeneric(fileId, lineNo, line));
+    if (format === "drupal") return tryDrupalRequest(fileId, lineNo, line) || readMeta(tryGeneric(fileId, lineNo, line));
+    if (format === "apache") return readMeta(tryApacheError(fileId, lineNo, line) || tryPhp(fileId, lineNo, line) || tryGeneric(fileId, lineNo, line));
+    if (format === "php") return readMeta(tryPhp(fileId, lineNo, line) || tryGeneric(fileId, lineNo, line));
+    return readMeta(tryWatchdog(fileId, lineNo, line) || tryAccess(fileId, lineNo, line) || tryDrupalRequest(fileId, lineNo, line) || tryApacheError(fileId, lineNo, line) || tryPhp(fileId, lineNo, line) || tryGeneric(fileId, lineNo, line));
   }
 
   function parseText(text, fileId, onProgress) {
@@ -290,6 +327,7 @@
       if (current && isContinuation(format, line)) {
         current.message += "\n" + line;
         current.raw = (current.raw + "\n" + line).slice(0, 8000);
+        readMeta(current);
         continue;
       }
       current = parseLine(format, fileId, lineNo, line);
@@ -343,6 +381,7 @@
         if (current && isContinuation(format, line)) {
           current.message += "\n" + line;
           current.raw = (current.raw + "\n" + line).slice(0, 8000);
+          readMeta(current);
         } else {
           current = parseLine(format, fileId, lineNo, line);
           current.id = fileId + ":" + lineNo;
@@ -459,6 +498,7 @@
       (entry.uid || "") + " " +
       (entry.referer || "") + " " +
       (entry.status != null ? entry.status : "") + " " +
+      (entry.requestId || "") + " " +
       (entry.raw || "")
     ).toLowerCase();
   }
