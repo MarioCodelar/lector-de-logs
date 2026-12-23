@@ -123,17 +123,41 @@
     };
   }
 
+  function watchdogLevel(channel, message) {
+    const sev = String(message || "").match(/\b(emergency|alert|critical|error|warning|notice|info|debug)\b/i);
+    if (sev) return severityFromText(sev[1]);
+    const ch = String(channel || "").toLowerCase();
+    if (ch === "php" || ch === "client error") return 3;
+    if (ch === "access denied" || ch === "seckit") return 4;
+    if (ch === "page not found") return 5;
+    return 6;
+  }
+
+  function watchdogStatus(channel) {
+    const ch = String(channel || "").toLowerCase();
+    if (ch === "page not found") return 404;
+    if (ch === "access denied") return 403;
+    if (ch === "client error") return 400;
+    return null;
+  }
+
+  function stripSyslogTag(rest) {
+    const tagged = String(rest || "").match(/^[A-Za-z0-9._-]+(?:\[\d+\])?:\s+(.*)$/);
+    if (tagged && tagged[1].indexOf("|") !== -1) return tagged[1];
+    return rest;
+  }
+
   function tryWatchdog(fileId, lineNo, line) {
     let rest = line;
     let syslogTs = null;
-    let host = "";
-    const sys = line.match(/^(?:<\d+>)?([A-Z][a-z]{2})\s+(\d{1,2})\s+(\d{2}:\d{2}:\d{2})\s+(\S+)\s+(?:drupal(?:\[\d+\])?:\s*)?(.*)$/);
+    let server = "";
+    const sys = line.match(/^(?:<\d+>)?([A-Z][a-z]{2})\s+(\d{1,2})\s+(\d{2}:\d{2}:\d{2})\s+(\S+)\s+(.*)$/);
     if (sys && sys[5].indexOf("|") !== -1) {
       syslogTs = parseSyslogTime(sys[1], sys[2], sys[3]);
-      host = sys[4];
-      rest = sys[5];
+      server = sys[4];
+      rest = stripSyslogTag(sys[5]);
     } else {
-      rest = line.replace(/^(?:<\d+>)?(?:\S+\s+)?drupal(?:\[\d+\])?:\s*/, "");
+      rest = line.replace(/^(?:<\d+>)?(?:\S+\s+)?(?:drupal|[A-Za-z0-9._-]+)(?:\[\d+\])?:\s+/, "");
     }
     const parts = rest.split("|");
     if (parts.length < 9) return null;
@@ -141,17 +165,18 @@
     const entry = baseEntry(fileId, lineNo, line);
     const unix = Number(parts[1]) * 1000;
     entry.ts = Number.isFinite(unix) ? unix : syslogTs;
-    entry.host = parts[0] || host;
+    entry.host = parts[0] || "";
+    entry.server = server;
     entry.channel = parts[2] || "drupal";
     entry.ip = parts[3] || "";
     entry.uri = parts[4] || "";
     entry.referer = parts[5] || "";
     entry.uid = parts[6] || "";
     entry.message = parts.slice(8).join("|");
-    const sev = entry.message.match(/\b(emergency|alert|critical|error|warning|notice|info|debug)\b/i);
-    entry.level = sev ? severityFromText(sev[1]) : 6;
+    entry.level = watchdogLevel(entry.channel, entry.message);
+    entry.status = watchdogStatus(entry.channel);
     if (/\|/.test(parts[7]) === false && parts[7]) entry.link = parts[7];
-    return entry;
+    return readMeta(entry);
   }
 
   function readMeta(entry) {
@@ -283,7 +308,7 @@
   }
 
   function parseLine(format, fileId, lineNo, line) {
-    if (format === "watchdog") return tryWatchdog(fileId, lineNo, line) || tryGeneric(fileId, lineNo, line);
+    if (format === "watchdog") return readMeta(tryWatchdog(fileId, lineNo, line) || tryGeneric(fileId, lineNo, line));
     if (format === "access") return readMeta(tryAccess(fileId, lineNo, line) || tryGeneric(fileId, lineNo, line));
     if (format === "drupal") return tryDrupalRequest(fileId, lineNo, line) || readMeta(tryGeneric(fileId, lineNo, line));
     if (format === "apache") return readMeta(tryApacheError(fileId, lineNo, line) || tryPhp(fileId, lineNo, line) || tryGeneric(fileId, lineNo, line));
@@ -499,6 +524,7 @@
       (entry.referer || "") + " " +
       (entry.status != null ? entry.status : "") + " " +
       (entry.requestId || "") + " " +
+      (entry.server || "") + " " +
       (entry.raw || "")
     ).toLowerCase();
   }

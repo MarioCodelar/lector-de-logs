@@ -69,7 +69,7 @@
   };
 
   const SAMPLE = [
-    "Dec 21 12:01:04 web-1042 drupal: https://www.ejemplo.com|1797854464|php|203.0.113.10|https://www.ejemplo.com/node/12|https://www.ejemplo.com/|1||Error: Call to undefined function imagewebp() in /var/www/html/modules/image/image.module on line 88",
+    "Dec 21 12:01:04 web-1042 ejemplo: https://www.ejemplo.com|1797854464|php|203.0.113.10|https://www.ejemplo.com/node/12|https://www.ejemplo.com/|1||Error: Call to undefined function imagewebp() in /var/www/html/modules/image/image.module on line 88",
     "Dec 21 12:01:05 web-1042 drupal: https://www.ejemplo.com|1797854465|php|203.0.113.10|https://www.ejemplo.com/node/12|https://www.ejemplo.com/|1||Error: Call to undefined function imagewebp() in /var/www/html/modules/image/image.module on line 88",
     "Dec 21 12:02:11 web-1042 drupal: https://www.ejemplo.com|1797854531|page not found|198.51.100.22|https://www.ejemplo.com/wp-login.php||0||wp-login.php",
     "Dec 21 12:03:40 web-1042 drupal: https://www.ejemplo.com|1797854620|cron|10.0.0.8|https://www.ejemplo.com/cron.php||0||Cron run completed.",
@@ -608,6 +608,7 @@
       field("Estado", entry.status) +
       field("Bytes", entry.bytes) +
       field("Host", entry.host) +
+      field("Servidor", entry.server) +
       field("Petición", entry.requestId) +
       field("Tiempo PHP", entry.phpTime == null ? "" : entry.phpTime.toFixed(3) + " s") +
       field("Espera PHP", entry.queueWait == null ? "" : entry.queueWait.toFixed(3) + " s") +

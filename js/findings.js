@@ -81,7 +81,7 @@
       title: "Sondeo de rutas de administración o de otros sistemas",
       meaning: "Pidieron paneles o archivos que este sitio Drupal normalmente no usa, como accesos de WordPress o gestores de base de datos.",
       test: function (entry) {
-        return /(?:\/wp-login\.php|\/xmlrpc\.php|\/wp-admin|\/phpmyadmin|\/administrator\/|\/vendor\/phpunit|\/actuator\/|\/\.aws\/)/i.test(entry.uri || entry.message || "");
+        return /(?:\/wp-login\.php|\/xmlrpc\.php|\/wp-admin|\/wp-includes\/|\/wp-content\/|wlwmanifest\.xml|\/phpmyadmin|\/administrator\/|\/vendor\/phpunit|\/actuator\/|\/\.aws\/|\/products\.json|\/settings\.json|\/admin\/config\.json|\/composer\/|zzprobe)/i.test(pathOf(entry) + " " + (entry.uri || "") + " " + (entry.message || ""));
       }
     },
     {
@@ -120,6 +120,17 @@
       }
     },
     {
+      id: "pii",
+      area: "security",
+      group: "Debilidades visibles",
+      severity: "alta",
+      title: "El registro guarda datos personales",
+      meaning: "Un mensaje dejó nombres, correos, teléfonos o documentos de identidad. Eso no debería quedar en el watchdog ni circular en un archivo de logs.",
+      test: function (entry, text) {
+        return /(?:"Email"\s*:\s*"[^"]+@"|"NationalId"\s*:\s*"[^"]+"|"MobilePhone"\s*:\s*"[^"]+"|"BankAccHolderName"\s*:\s*"[^"]+")/i.test(text);
+      }
+    },
+    {
       id: "paths",
       area: "security",
       group: "Debilidades visibles",
@@ -127,7 +138,9 @@
       title: "El error revela rutas internas del servidor",
       meaning: "El mensaje de PHP o del sistema muestra la ruta completa de un archivo. Eso ayuda a quien depura, y también a quien ataca.",
       test: function (entry) {
-        return entry.level <= 4 && /(?:\/var\/www\/|\/mnt\/www\/|[A-Z]:\\|[\\/]docroot[\\/])/i.test(entry.message || "");
+        const channel = (entry.channel || "").toLowerCase();
+        return (entry.level <= 4 || channel === "access denied" || channel === "client error" || channel === "php") &&
+          /(?:\/var\/www\/|\/mnt\/www\/|[A-Z]:\\|[\\/]docroot[\\/])/i.test(entry.message || "");
       }
     }
   ];
@@ -238,15 +251,62 @@
         const channel = (entry.channel || "").toLowerCase();
         return (channel === "cron" || /cron/i.test(entry.message || "")) && entry.level <= 4;
       }
+    },
+    {
+      id: "blocked-pages",
+      title: "Páginas públicas bloqueadas",
+      meaning: "Drupal negó el acceso a una ruta que no es de administración. Si es una campaña o una página de donación, la gente no puede abrirla.",
+      test: function (entry) {
+        const channel = (entry.channel || "").toLowerCase();
+        if (channel !== "access denied" && entry.status !== 403) return false;
+        const path = pathOf(entry);
+        return !/\/(?:admin(?:\/|$|\.)|user\/(?:login|register|password|logout)|node\/add)/i.test(path);
+      }
+    },
+    {
+      id: "csp",
+      title: "Scripts bloqueados por la política de seguridad",
+      meaning: "La política CSP impidió cargar un script. Puede ser un rastreador ajeno, o un recurso propio que falta autorizar y deja de funcionar.",
+      test: function (entry) {
+        return (entry.channel || "").toLowerCase() === "seckit" || /CSP: Directive/i.test(entry.message || "");
+      }
+    },
+    {
+      id: "assets-bad",
+      title: "Pedidos rotos de CSS o JavaScript",
+      meaning: "Drupal rechazó una petición de estilos o scripts porque faltaban datos, como el tema. A veces es un mapa de depuración; si pasa en páginas reales, el diseño o los botones pueden fallar.",
+      test: function (entry) {
+        const channel = (entry.channel || "").toLowerCase();
+        return channel === "client error" && /(?:AssetController|theme must be passed|libraries to include|css_|js_)/i.test((entry.message || "") + " " + (entry.uri || ""));
+      }
+    },
+    {
+      id: "payment-fail",
+      title: "Pagos que no se confirmaron",
+      meaning: "El canal de pagos registró un intento que no terminó bien. Conviene cruzarlo con el formulario y con la pasarela.",
+      test: function (entry) {
+        const channel = (entry.channel || "").toLowerCase();
+        if (channel.indexOf("payment") === -1) return false;
+        return !/(?:success|successfully|created or updated)/i.test(entry.message || "");
+      }
     }
   ];
 
   function pathOf(entry) {
+    const channel = (entry.channel || "").toLowerCase();
+    if (channel === "page not found") {
+      const missing = String(entry.message || "").split(/\s+request_id=/)[0].trim();
+      if (missing) return missing;
+    }
+    if (channel === "access denied") {
+      const denied = String(entry.message || "").match(/^Path:\s+(\S+)/);
+      if (denied) return denied[1].replace(/\.$/, "");
+    }
     return entry.uri || entry.message || "";
   }
 
   function isMissing(entry) {
-    return entry.status === 404;
+    return entry.status === 404 || (entry.channel || "").toLowerCase() === "page not found";
   }
 
   function textOf(entry) {
@@ -316,7 +376,7 @@
         if (!loginByIp[entry.ip]) loginByIp[entry.ip] = [];
         loginByIp[entry.ip].push(entry);
       }
-      if (entry.ip && entry.status === 404) {
+      if (entry.ip && isMissing(entry)) {
         if (!missingByIp[entry.ip]) missingByIp[entry.ip] = [];
         missingByIp[entry.ip].push(entry);
       }
@@ -394,8 +454,8 @@
       return cardFrom({
         id: rule.id,
         area: "cases",
-        group: rule.id === "images" || rule.id === "css" || rule.id === "js" || rule.id === "fonts" || rule.id === "media" ? "Archivos que faltan" : (rule.id === "slow-code" || rule.id === "php-queue" || rule.id === "slow-http" ? "Lentitud" : "Fallos del sitio"),
-        severity: rule.id === "server" || rule.id === "php" || rule.id === "database" || rule.id === "memory" || rule.id === "php-queue" ? "alta" : "media",
+        group: rule.id === "images" || rule.id === "css" || rule.id === "js" || rule.id === "fonts" || rule.id === "media" ? "Archivos que faltan" : (rule.id === "slow-code" || rule.id === "php-queue" || rule.id === "slow-http" ? "Lentitud" : (rule.id === "csp" || rule.id === "assets-bad" ? "Configuración del sitio" : "Fallos del sitio")),
+        severity: rule.id === "server" || rule.id === "php" || rule.id === "database" || rule.id === "memory" || rule.id === "php-queue" || rule.id === "blocked-pages" || rule.id === "payment-fail" ? "alta" : (rule.id === "csp" || rule.id === "assets-bad" ? "baja" : "media"),
         title: rule.title,
         meaning: rule.meaning
       }, bucket, null, "");
